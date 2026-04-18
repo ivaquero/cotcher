@@ -10,6 +10,7 @@ from PyQt6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
     QCheckBox,
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -162,8 +163,19 @@ class MainWindow(QMainWindow):
         # 左侧面板
         left_panel = QVBoxLayout()
 
+        # 文件选择区域
+        file_layout = QHBoxLayout()
+        self.file_path_label = QLabel("文本A文件路径: 未选择")
+        file_layout.addWidget(self.file_path_label)
+
+        self.select_file_btn = QPushButton("选择文件")
+        self.select_file_btn.clicked.connect(self.select_file)
+        file_layout.addWidget(self.select_file_btn)
+
+        left_panel.addLayout(file_layout)
+
         # 文本A区域
-        text_a_label = QLabel("文本A (参考文本):")
+        text_a_label = QLabel("文本A (参考文本) - 可直接编辑或从文件加载:")
         left_panel.addWidget(text_a_label)
 
         self.text_a_edit = QTextEdit()
@@ -253,6 +265,30 @@ class MainWindow(QMainWindow):
     def on_text_a_changed(self):
         """文本A改变时的处理."""
         self.text_a_content = self.text_a_edit.toPlainText()
+
+    def select_file(self):
+        """选择文本文件."""
+        file_path, _ = QFileDialog.getOpenFileName(
+            self, "选择文本文件", "", "文本文件 (*.txt);;所有文件 (*.*)"
+        )
+        if file_path:
+            self.load_file(file_path)
+
+    def load_file(self, file_path: str):
+        """加载指定路径的文本文件."""
+        """Load text file from specified path."""
+        try:
+            with open(file_path, encoding="utf-8") as f:
+                file_content = f.read()
+            self.text_a_content = file_content
+            self.text_a_edit.setPlainText(file_content)
+            self.file_path_label.setText(f"文本A文件路径: {file_path}")
+            self.status_label.setText("状态: 文件加载成功")
+            return True
+        except Exception as e:
+            QMessageBox.critical(self, "错误", f"文件读取失败: {e!s}")
+            self.status_label.setText("状态: 文件加载失败")
+            return False
 
     def on_text_b_changed(self):
         """文本B改变时的处理."""

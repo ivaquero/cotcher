@@ -299,20 +299,35 @@ class MainWindow(QMainWindow):
         format_red.setFontWeight(QFont.Weight.Bold)
 
         # 提取文本B中的所有单词（支持中英文）
-        # 使用更智能的分词：提取中文词语和英文单词
         b_words = []
 
         # 提取英文单词
         english_words = re.findall(r"[a-zA-Z]+", text_b)
         b_words.extend(english_words)
 
-        # 提取中文词语（2-4个字符）
-        chinese_text = re.sub(r"[a-zA-Z0-9\s\W]+", " ", text_b)
-        chinese_words = chinese_text.split()
-        b_words.extend(chinese_words)
+        # 提取中文（按字符提取，然后尝试组合）
+        chinese_chars = re.sub(r"[a-zA-Z0-9\s\W]+", "", text_b)
 
-        # 去除空字符串和单字符
-        b_words = [word for word in b_words if len(word) > 1]
+        # 将中文文本按字符拆分，然后尝试2-3字符组合
+        if chinese_chars:
+            # 先添加单个中文字符（长度大于1）
+            b_words.extend(list(chinese_chars))
+
+            # 添加2字符组合
+            for i in range(len(chinese_chars) - 1):
+                b_words.append(chinese_chars[i] + chinese_chars[i + 1])
+
+            # 添加3字符组合
+            for i in range(len(chinese_chars) - 2):
+                b_words.append(
+                    chinese_chars[i] + chinese_chars[i + 1] + chinese_chars[i + 2]
+                )
+
+        # 去除重复和单字符（英文除外）
+        b_words = list(set(b_words))
+        b_words = [
+            word for word in b_words if len(word) > 1 or re.match(r"[a-zA-Z]", word)
+        ]
 
         # 在文本C中查找所有匹配的单词
         text_c_lower = text_c.lower()

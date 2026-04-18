@@ -1,3 +1,4 @@
+import re
 import sys
 import time
 
@@ -285,17 +286,46 @@ class MainWindow(QMainWindow):
             self.copy_button.setEnabled(True)
 
     def highlight_common_parts(self, text_b, text_c):
-        """高亮显示相同部分."""
-        # 使用简单的高亮方法：显示文本C并用红色标记与B相同的部分
+        """高亮显示相同部分 - 只高亮文本C中与文本B相同的连续字符序列."""
+        # 清除之前的高亮
         cursor = self.result_text_edit.textCursor()
+        cursor.select(QTextCursor.SelectionType.Document)
+        normal_format = QTextCharFormat()
+        cursor.setCharFormat(normal_format)
+
+        # 设置红色高亮格式
         format_red = QTextCharFormat()
         format_red.setForeground(QColor("red"))
         format_red.setFontWeight(QFont.Weight.Bold)
 
-        # 这里使用简单的方法：如果相似度很高，整个文本标红
-        if fuzz.ratio(text_b, text_c) > 90:
-            cursor.select(QTextCursor.SelectionType.Document)
-            cursor.setCharFormat(format_red)
+        # 使用更智能的匹配算法找到相同的连续字符序列
+
+        # 提取文本B中的关键字符（去除标点和空格）
+        b_words = re.findall(r"\w+", text_b.lower())
+        b_chars = "".join(b_words)
+
+        # 在文本C中查找这些字符序列
+        text_c_lower = text_c.lower()
+
+        # 查找最长的匹配序列
+        max_match = ""
+        for start in range(len(b_chars)):
+            for end in range(start + 1, len(b_chars) + 1):
+                substring = b_chars[start:end]
+                if substring in text_c_lower and len(substring) > len(max_match):
+                    max_match = substring
+
+        # 高亮显示找到的最长匹配序列
+        if max_match:
+            start_pos = text_c_lower.find(max_match)
+            if start_pos != -1:
+                cursor.setPosition(start_pos)
+                cursor.movePosition(
+                    QTextCursor.MoveOperation.Right,
+                    QTextCursor.MoveMode.KeepAnchor,
+                    len(max_match),
+                )
+                cursor.setCharFormat(format_red)
 
     def manual_copy_text_c(self):
         """手动复制文本C到剪切板."""
@@ -303,8 +333,6 @@ class MainWindow(QMainWindow):
         if text_c:
             clipboard = QApplication.clipboard()
             clipboard.setText(text_c)
-            # 显示复制成功提示
-            QMessageBox.information(self, "复制成功", "文本C已复制到剪切板！")
 
     def closeEvent(self, event):
         """关闭事件."""

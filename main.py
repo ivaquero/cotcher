@@ -5,7 +5,7 @@ import re
 import sys
 import time
 
-from PyQt6.QtCore import QThread, QTimer, pyqtSignal
+from PyQt6.QtCore import QSettings, QThread, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
@@ -145,6 +145,11 @@ class MainWindow(QMainWindow):
         self.text_a_content = ""
         self.similarity_threshold = 0.8
         self.time_threshold = 20.0
+
+        # 初始化设置
+        self.settings = QSettings("Cotcher", "TextMatcher")
+        self.last_directory = self.settings.value("last_directory", "")
+
         self.init_ui()
         self.setup_clipboard_monitor()
 
@@ -268,10 +273,22 @@ class MainWindow(QMainWindow):
 
     def select_file(self):
         """选择文本文件."""
+        # 使用上一次的目录作为默认目录，如果没有则使用应用所在目录
+        default_dir = (
+            self.last_directory
+            if self.last_directory
+            else QApplication.applicationDirPath()
+        )
+
         file_path, _ = QFileDialog.getOpenFileName(
-            self, "选择文本文件", "", "文本文件 (*.txt);;Markdown文件 (*.md)"
+            self, "选择文本文件", default_dir, "文本文件 (*.txt);;Markdown文件 (*.md)"
         )
         if file_path:
+            # 保存文件所在目录
+            file_dir = file_path[: file_path.rfind("/")]
+            self.last_directory = file_dir
+            self.settings.setValue("last_directory", file_dir)
+
             self.load_file(file_path)
 
     def load_file(self, file_path: str):

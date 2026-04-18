@@ -31,7 +31,7 @@ class TextMatcher:
         self,
         text_a: str,
         similarity_threshold: float = 0.8,
-        time_threshold: float = 10.0,
+        time_threshold: float = 15.0,
     ):
         self.text_a = text_a
         self.similarity_threshold = similarity_threshold
@@ -64,6 +64,14 @@ class TextMatcher:
 
             # 使用 rapidfuzz 在所有候选中找到最佳匹配
             if candidates:
+                # 检查是否超过时间阈值
+                elapsed_time = time.time() - start_time
+                if elapsed_time > self.time_threshold:
+                    print(
+                        f"搜索超时! 用时: {elapsed_time:.3f}秒, 阈值: {self.time_threshold}秒"
+                    )
+                    return "无匹配文本", 0.0, 0
+
                 # 提取所有候选文本
                 candidate_texts = [candidate[0] for candidate in candidates]
 
@@ -86,9 +94,11 @@ class TextMatcher:
                             best_position = start_pos
                             break
 
+                    # 检查最终用时
+                    total_time = time.time() - start_time
                     print("搜索完成!")
                     print(f"候选数量: {len(candidates)}")
-                    print(f"搜索时间: {time.time() - start_time:.3f}秒")
+                    print(f"搜索时间: {total_time:.3f}秒")
                     print(f"最佳匹配相似度: {best_similarity:.3f}")
                     print(f"最佳匹配文本: {best_match[:50]}...")
 

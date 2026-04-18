@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
     QMainWindow,
     QMessageBox,
     QPushButton,
+    QSizePolicy,
     QSpinBox,
     QTextEdit,
     QVBoxLayout,
@@ -157,112 +158,110 @@ class MainWindow(QMainWindow):
         self.setup_clipboard_monitor()
 
     def init_ui(self):
-        """初始化UI."""
+        """初始化UI - 可拉伸布局."""
         self.setWindowTitle("Cotcher - 文本匹配工具")
-        self.setGeometry(100, 100, 1200, 800)
+        self.setGeometry(100, 100, 600, 700)  # 更合理的初始尺寸
 
         # 创建中央部件
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
 
         # 创建主布局
-        main_layout = QHBoxLayout(central_widget)
+        main_layout = QVBoxLayout(central_widget)
+        main_layout.setContentsMargins(5, 5, 5, 5)  # 减小边距
 
-        # 左侧面板
-        left_panel = QVBoxLayout()
+        # 顶部工具栏
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(5)  # 减小间距
 
-        # 文件选择区域
-        file_layout = QHBoxLayout()
-        self.file_path_label = QLabel("文本A文件路径: 未选择")
-        file_layout.addWidget(self.file_path_label)
+        # 文件选择
+        self.file_path_label = QLabel("参考文本: 未选择文件")
+        toolbar.addWidget(self.file_path_label)
 
-        self.select_file_btn = QPushButton("选择文件")
+        self.select_file_btn = QPushButton("选择参考文件")
         self.select_file_btn.clicked.connect(self.select_file)
-        file_layout.addWidget(self.select_file_btn)
+        toolbar.addWidget(self.select_file_btn)
 
-        left_panel.addLayout(file_layout)
+        toolbar.addStretch()
 
-        # 文本A区域
-        text_a_label = QLabel("文本A (参考文本) - 可直接编辑或从文件加载:")
-        left_panel.addWidget(text_a_label)
-
-        self.text_a_edit = QTextEdit()
-        self.text_a_edit.setPlainText(self.text_a_content)
-        self.text_a_edit.textChanged.connect(self.on_text_a_changed)
-        left_panel.addWidget(self.text_a_edit)
-
-        # 参数设置
+        # 参数设置 - 更紧凑的布局
         params_layout = QHBoxLayout()
+        params_layout.setSpacing(2)  # 极小间距
 
-        # 相似度阈值
-        params_layout.addWidget(QLabel("相似度阈值:"))
+        params_layout.addWidget(QLabel("相似度:"))
         self.similarity_spinbox = QSpinBox()
         self.similarity_spinbox.setRange(1, 100)
         self.similarity_spinbox.setValue(int(self.similarity_threshold * 100))
         self.similarity_spinbox.valueChanged.connect(self.on_similarity_changed)
+        self.similarity_spinbox.setFixedWidth(50)
         params_layout.addWidget(self.similarity_spinbox)
 
-        # 时间阈值
-        params_layout.addWidget(QLabel("时间阈值(秒):"))
+        params_layout.addWidget(QLabel("%"))
+
+        params_layout.addWidget(QLabel("超时:"))
         self.time_spinbox = QSpinBox()
         self.time_spinbox.setRange(1, 60)
         self.time_spinbox.setValue(int(self.time_threshold))
         self.time_spinbox.valueChanged.connect(self.on_time_changed)
+        self.time_spinbox.setFixedWidth(50)
         params_layout.addWidget(self.time_spinbox)
+        params_layout.addWidget(QLabel("秒"))
 
-        params_layout.addStretch()
-        left_panel.addLayout(params_layout)
+        toolbar.addLayout(params_layout)
+        main_layout.addLayout(toolbar)
 
-        main_layout.addLayout(left_panel, 1)
-
-        # 右侧面板
-        right_panel = QVBoxLayout()
-
-        # 文本B区域
-        text_b_label = QLabel("文本B (待匹配文本):")
-        right_panel.addWidget(text_b_label)
+        # 创建可拉伸的内容区域
+        # 上半部分：文本B输入
+        text_b_label = QLabel("待匹配文本:")
+        main_layout.addWidget(text_b_label)
 
         self.text_b_edit = QTextEdit()
         self.text_b_edit.setPlaceholderText("输入或粘贴待匹配的文本...")
         self.text_b_edit.textChanged.connect(self.on_text_b_changed)
-        right_panel.addWidget(self.text_b_edit)
+        # 设置尺寸策略为可拉伸
+        self.text_b_edit.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        main_layout.addWidget(self.text_b_edit, 1)  # 设置拉伸因子
 
-        # 控制按钮
+        # 控制按钮 - 更紧凑
         button_layout = QHBoxLayout()
+        button_layout.setSpacing(5)
 
         self.match_button = QPushButton("手动匹配")
         self.match_button.clicked.connect(self.manual_match)
         button_layout.addWidget(self.match_button)
 
-        # 自动复制选项
-        self.auto_copy_checkbox = QCheckBox("自动复制匹配结果")
-        self.auto_copy_checkbox.setChecked(False)  # 默认关闭
+        self.auto_copy_checkbox = QCheckBox("自动复制")
+        self.auto_copy_checkbox.setChecked(False)
         self.auto_copy_checkbox.stateChanged.connect(self.on_auto_copy_changed)
         button_layout.addWidget(self.auto_copy_checkbox)
 
         button_layout.addStretch()
-        right_panel.addLayout(button_layout)
+        main_layout.addLayout(button_layout)
 
-        # 结果显示区域
-        result_label = QLabel("匹配结果 (文本C):")
-        right_panel.addWidget(result_label)
+        # 下半部分：结果显示
+        result_label = QLabel("匹配结果:")
+        main_layout.addWidget(result_label)
 
         self.result_text_edit = QTextEdit()
         self.result_text_edit.setReadOnly(True)
         self.result_text_edit.setPlaceholderText("匹配结果将在这里显示...")
-        right_panel.addWidget(self.result_text_edit)
+        # 设置尺寸策略为可拉伸
+        self.result_text_edit.setSizePolicy(
+            QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
+        )
+        main_layout.addWidget(self.result_text_edit, 1)  # 设置拉伸因子
 
         # 复制按钮
-        self.copy_button = QPushButton("复制文本C")
+        self.copy_button = QPushButton("复制结果")
         self.copy_button.clicked.connect(self.manual_copy_text_c)
-        self.copy_button.setVisible(True)  # 默认显示
-        right_panel.addWidget(self.copy_button)
+        self.copy_button.setVisible(True)
+        main_layout.addWidget(self.copy_button)
 
-        # 状态标签
+        # 状态栏 - 固定在最底部
         self.status_label = QLabel("状态: 等待输入...")
-        right_panel.addWidget(self.status_label)
-
-        main_layout.addLayout(right_panel, 1)
+        main_layout.addWidget(self.status_label)
 
     def setup_clipboard_monitor(self):
         """设置剪切板监控."""
@@ -271,8 +270,8 @@ class MainWindow(QMainWindow):
         self.clipboard_monitor.start()
 
     def on_text_a_changed(self):
-        """文本A改变时的处理."""
-        self.text_a_content = self.text_a_edit.toPlainText()
+        """文本A改变时的处理 - 现在通过文件加载."""
+        # 文本A现在只通过文件加载，不通过编辑区域
 
     def select_file(self):
         """选择文本文件."""
@@ -296,13 +295,17 @@ class MainWindow(QMainWindow):
 
     def load_file(self, file_path: str):
         """加载指定路径的文本文件."""
-        """Load text file from specified path."""
         try:
             with open(file_path, encoding="utf-8") as f:
                 file_content = f.read()
             self.text_a_content = file_content
-            self.text_a_edit.setPlainText(file_content)
-            self.file_path_label.setText(f"文本A文件路径: {file_path}")
+            # 更新标签显示文件名而非完整路径
+            file_name = (
+                file_path.split("/")[-1]
+                if "/" in file_path
+                else file_path.split("\\")[-1]
+            )
+            self.file_path_label.setText(f"参考文本: {file_name}")
             self.status_label.setText("状态: 文件加载成功")
             return True
         except Exception as e:
@@ -342,11 +345,11 @@ class MainWindow(QMainWindow):
         """手动匹配."""
         text_b = self.text_b_edit.toPlainText().strip()
         if not text_b:
-            QMessageBox.warning(self, "警告", "请先输入文本B！")
+            QMessageBox.warning(self, "警告", "请先输入待匹配文本！")
             return
 
         if not self.text_a_content:
-            QMessageBox.warning(self, "警告", "请先输入文本A！")
+            QMessageBox.warning(self, "警告", "请先选择参考文本文件！")
             return
 
         self.perform_match(text_b)

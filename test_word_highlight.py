@@ -21,16 +21,27 @@ def extract_words_simple(text):
         words.extend(list(chinese_chars))
 
         # 添加2字符组合
-        for i in range(len(chinese_chars) - 1):
-            words.append(chinese_chars[i] + chinese_chars[i + 1])
+        words.extend(
+            [
+                chinese_chars[i] + chinese_chars[i + 1]
+                for i in range(len(chinese_chars) - 1)
+            ]
+        )
 
         # 添加3字符组合
-        for i in range(len(chinese_chars) - 2):
-            words.append(chinese_chars[i] + chinese_chars[i + 1] + chinese_chars[i + 2])
+        words.extend(
+            [
+                chinese_chars[i] + chinese_chars[i + 1] + chinese_chars[i + 2]
+                for i in range(len(chinese_chars) - 2)
+            ]
+        )
 
     # 去除重复和单字符（英文除外）
-    words = list(set(words))
-    return [word for word in words if len(word) > 1 or re.match(r"[a-zA-Z]", word)]
+    return [
+        word
+        for word in list(set(words))
+        if len(word) > 1 or re.match(r"[a-zA-Z]", word)
+    ]
 
 
 def test_word_highlight():
@@ -44,13 +55,13 @@ def test_word_highlight():
             "name": "基本单词匹配",
             "text_b": "Python编程",
             "text_c": "Python是一种解释型编程语言，支持多种编程范式",
-            "expected_words": ["Python", "编", "程", "编程"],
+            "expected_words": ["Python", "编程"],
         },
         {
             "name": "多个相同单词",
             "text_b": "编程语言",
             "text_c": "Python是一种编程语言，Java也是一种编程语言，它们都是编程语言",
-            "expected_words": ["编", "程", "语", "言", "编程", "语言"],
+            "expected_words": ["编程", "语言"],
         },
         {
             "name": "大小写不敏感",
@@ -62,7 +73,7 @@ def test_word_highlight():
             "name": "混合中英文",
             "text_b": "解释型programming",
             "text_c": "Python是一种解释型编程语言，programming支持多种范式",
-            "expected_words": ["解", "释", "型", "解释", "解释型", "programming"],
+            "expected_words": ["解释", "解释型", "programming"],
         },
     ]
 
@@ -90,11 +101,14 @@ def test_word_highlight():
         print(f"从文本B提取的单词: {b_words}")
         print(f"在文本C中找到的单词: {found_words}")
 
-        # 检查是否包含关键单词
+        # 检查是否包含关键单词（大小写不敏感）
         key_found = []
         for expected in case["expected_words"]:
-            if expected in found_words:
-                key_found.append(expected)
+            expected_lower = expected.lower()
+            for found in found_words:
+                if found.lower() == expected_lower:
+                    key_found.append(expected)
+                    break
 
         print(f"找到的关键单词: {key_found}")
         print(f"结果: {'✅ 通过' if len(key_found) > 0 else '❌ 失败'}")

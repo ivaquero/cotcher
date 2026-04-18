@@ -45,31 +45,54 @@ class TextMatcher:
 
         # 使用 rapidfuzz 进行高效匹配
         try:
-            # 设置搜索参数
-            search_params = {
-                "processor": str.lower,  # 转换为小写进行比较
-                "score_cutoff": self.similarity_threshold * 100,  # 分数阈值
-                "limit": 1,  # 只返回最佳匹配
-            }
+            # 计算搜索范围 - 基于文本B的长度
+            b_length = len(text_b)
+            min_length = max(1, int(b_length * 0.8))  # 最小长度
+            max_length = min(len(self.text_a), int(b_length * 1.2))  # 最大长度
 
-            # 使用 rapidfuzz 的 extractOne 方法找到最佳匹配
-            result = process.extractOne(
-                text_b,
-                [self.text_a],  # 在文本A中搜索
-                scorer=fuzz.ratio,  # 使用标准相似度评分
-                **search_params,
-            )
+            best_match = ""
+            best_similarity = 0.0
+            best_position = 0
 
-            if result:
-                match_text, score, position = result
-                similarity = score / 100.0  # 转换为 0-1 范围
+            # 生成候选子串
+            candidates = []
+            for length in range(min_length, max_length + 1):
+                for start in range(len(self.text_a) - length + 1):
+                    substring = self.text_a[start : start + length]
+                    candidates.append((substring, start))
 
-                print("搜索完成!")
-                print(f"搜索时间: {time.time() - start_time:.3f}秒")
-                print(f"最佳匹配相似度: {similarity:.3f}")
-                print(f"最佳匹配文本: {match_text[:20]}...")
+            # 使用 rapidfuzz 在所有候选中找到最佳匹配
+            if candidates:
+                # 提取所有候选文本
+                candidate_texts = [candidate[0] for candidate in candidates]
 
-                return match_text, similarity, position
+                # 使用 process.extractOne 找到最佳匹配
+                result = process.extractOne(
+                    text_b.lower(),  # 转换为小写
+                    candidate_texts,
+                    scorer=fuzz.ratio,
+                    processor=str.lower,  # 处理器确保大小写不敏感
+                    score_cutoff=self.similarity_threshold * 100,  # 分数阈值
+                )
+
+                if result:
+                    match_text, score, _ = result
+                    # 找到对应的位置
+                    for substring, start_pos in candidates:
+                        if substring == match_text:
+                            best_match = substring
+                            best_similarity = score / 100.0  # 转换为 0-1 范围
+                            best_position = start_pos
+                            break
+
+                    print("搜索完成!")
+                    print(f"候选数量: {len(candidates)}")
+                    print(f"搜索时间: {time.time() - start_time:.3f}秒")
+                    print(f"最佳匹配相似度: {best_similarity:.3f}")
+                    print(f"最佳匹配文本: {best_match[:50]}...")
+
+                    return best_match, best_similarity, best_position
+
             print("未找到匹配!")
             return "", 0.0, 0
 

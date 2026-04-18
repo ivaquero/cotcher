@@ -314,14 +314,20 @@ class MainWindow(QMainWindow):
             b_words.extend(list(chinese_chars))
 
             # 添加2字符组合
-            for i in range(len(chinese_chars) - 1):
-                b_words.append(chinese_chars[i] + chinese_chars[i + 1])
+            b_words.extend(
+                [
+                    chinese_chars[i] + chinese_chars[i + 1]
+                    for i in range(len(chinese_chars) - 1)
+                ]
+            )
 
             # 添加3字符组合
-            for i in range(len(chinese_chars) - 2):
-                b_words.append(
+            b_words.extend(
+                [
                     chinese_chars[i] + chinese_chars[i + 1] + chinese_chars[i + 2]
-                )
+                    for i in range(len(chinese_chars) - 2)
+                ]
+            )
 
         # 去除重复和单字符（英文除外）
         b_words = list(set(b_words))

@@ -37,10 +37,10 @@ class TextMatcher:
         self.similarity_threshold = similarity_threshold
         self.time_threshold = time_threshold
 
-    def find_best_match(self, text_b: str) -> tuple[str, float, int]:
-        """在文本A中找到与文本B最匹配的段落."""
+    def find_best_match(self, text_b: str) -> tuple[str, float, int, float]:
+        """在文本A中找到与文本B最匹配的段落，返回(匹配文本, 相似度, 位置, 搜索时间)."""
         if not text_b or not self.text_a:
-            return "", 0.0, 0
+            return "", 0.0, 0, 0.0
 
         start_time = time.time()
 
@@ -102,14 +102,14 @@ class TextMatcher:
                     print(f"最佳匹配相似度: {best_similarity:.3f}")
                     print(f"最佳匹配文本: {best_match[:50]}...")
 
-                    return best_match, best_similarity, best_position
+                    return best_match, best_similarity, best_position, total_time
 
             print("未找到匹配!")
-            return "", 0.0, 0
+            return "", 0.0, 0, time.time() - start_time
 
         except Exception as e:
             print(f"匹配过程中出现错误: {e}")
-            return "", 0.0, 0
+            return "", 0.0, 0, time.time() - start_time
 
 
 class ClipboardMonitor(QThread):
@@ -154,7 +154,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.text_a_content = ""
         self.similarity_threshold = 0.8
-        self.time_threshold = 10.0
+        self.time_threshold = 30.0
         self.init_ui()
         self.setup_clipboard_monitor()
 
@@ -350,12 +350,14 @@ class MainWindow(QMainWindow):
             )
 
             # 查找最佳匹配
-            best_match, similarity, _ = matcher.find_best_match(text_b)
+            best_match, similarity, _, search_time = matcher.find_best_match(text_b)
 
             if similarity >= self.similarity_threshold:
                 # 显示结果
                 self.result_text_edit.setPlainText(best_match)
-                self.status_label.setText(f"状态: 匹配成功！相似度: {similarity:.3f}")
+                self.status_label.setText(
+                    f"状态: 匹配成功！相似度: {similarity:.3f}，用时: {search_time:.3f}秒"
+                )
 
                 # 高亮相同部分
                 self.highlight_common_parts(text_b, best_match)
@@ -365,13 +367,13 @@ class MainWindow(QMainWindow):
                     clipboard = QApplication.clipboard()
                     clipboard.setText(best_match)
                     self.status_label.setText(
-                        f"状态: 匹配成功！已自动复制到剪切板。相似度: {similarity:.3f}"
+                        f"状态: 匹配成功！已自动复制到剪切板。相似度: {similarity:.3f}，用时: {search_time:.3f}秒"
                     )
 
             else:
                 self.result_text_edit.setPlainText("未找到足够相似的匹配")
                 self.status_label.setText(
-                    f"状态: 未找到匹配。最佳相似度: {similarity:.3f}"
+                    f"状态: 未找到匹配。最佳相似度: {similarity:.3f}，用时: {search_time:.3f}秒"
                 )
 
         except Exception as e:

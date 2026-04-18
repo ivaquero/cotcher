@@ -20,10 +20,11 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from rapidfuzz import fuzz, process
 
 
 class TextMatcher:
-    """文本匹配器."""
+    """文本匹配器 - 使用 rapidfuzz 进行高效匹配."""
 
     def __init__(
         self,
@@ -35,70 +36,46 @@ class TextMatcher:
         self.similarity_threshold = similarity_threshold
         self.time_threshold = time_threshold
 
-    def similarity(self, s1: str, s2: str) -> float:
-        """计算两个字符串的相似度."""
-        if not s1 or not s2:
-            return 0.0
-
-        # 转换为小写进行比较
-        s1_lower = s1.lower()
-        s2_lower = s2.lower()
-
-        # 计算最长公共子序列
-        m, n = len(s1_lower), len(s2_lower)
-        dp = [[0] * (n + 1) for _ in range(m + 1)]
-
-        for i in range(1, m + 1):
-            for j in range(1, n + 1):
-                if s1_lower[i - 1] == s2_lower[j - 1]:
-                    dp[i][j] = dp[i - 1][j - 1] + 1
-                else:
-                    dp[i][j] = max(dp[i - 1][j], dp[i][j - 1])
-
-        lcs_length = dp[m][n]
-        return 2.0 * lcs_length / (len(s1) + len(s2))
-
     def find_best_match(self, text_b: str) -> tuple[str, float, int]:
         """在文本A中找到与文本B最匹配的段落."""
         if not text_b or not self.text_a:
             return "", 0.0, 0
 
-        # 计算搜索范围
-        b_length = len(text_b)
-        min_length = max(1, int(b_length * 0.8))
-        max_length = min(len(self.text_a), int(b_length * 1.2))
-
-        best_match = ""
-        best_similarity = 0.0
-        best_position = 0
-
         start_time = time.time()
-        comparison_count = 0
 
-        # 在搜索范围内查找最佳匹配
-        for length in range(min_length, max_length + 1):
-            for start in range(len(self.text_a) - length + 1):
-                current_time = time.time()
-                if current_time - start_time > self.time_threshold:
-                    print(f"搜索超时！已比较 {comparison_count} 次")
-                    return best_match, best_similarity, best_position
+        # 使用 rapidfuzz 进行高效匹配
+        try:
+            # 设置搜索参数
+            search_params = {
+                "processor": str.lower,  # 转换为小写进行比较
+                "score_cutoff": self.similarity_threshold * 100,  # 分数阈值
+                "limit": 1,  # 只返回最佳匹配
+            }
 
-                substring = self.text_a[start : start + length]
-                sim = self.similarity(text_b, substring)
-                comparison_count += 1
+            # 使用 rapidfuzz 的 extractOne 方法找到最佳匹配
+            result = process.extractOne(
+                text_b,
+                [self.text_a],  # 在文本A中搜索
+                scorer=fuzz.ratio,  # 使用标准相似度评分
+                **search_params,
+            )
 
-                if sim > best_similarity:
-                    best_similarity = sim
-                    best_match = substring
-                    best_position = start
+            if result:
+                match_text, score, position = result
+                similarity = score / 100.0  # 转换为 0-1 范围
 
-        print("搜索完成!")
-        print(f"比较次数: {comparison_count}")
-        print(f"搜索时间: {time.time() - start_time:.3f}秒")
-        print(f"最佳匹配相似度: {best_similarity:.3f}")
-        print(f"最佳匹配文本: {best_match[:20]}...")
+                print("搜索完成!")
+                print(f"搜索时间: {time.time() - start_time:.3f}秒")
+                print(f"最佳匹配相似度: {similarity:.3f}")
+                print(f"最佳匹配文本: {match_text[:20]}...")
 
-        return best_match, best_similarity, best_position
+                return match_text, similarity, position
+            print("未找到匹配!")
+            return "", 0.0, 0
+
+        except Exception as e:
+            print(f"匹配过程中出现错误: {e}")
+            return "", 0.0, 0
 
 
 class ClipboardMonitor(QThread):

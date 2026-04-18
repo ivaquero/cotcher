@@ -65,6 +65,7 @@ class TextMatcher:
 
         # 滑动窗口搜索
         text_a_length = len(self.text_a)
+        extra_length = 2
 
         for window_start in range(text_a_length):
             # 检查是否超时
@@ -77,7 +78,9 @@ class TextMatcher:
                 min_length, min(max_length + 1, text_a_length - window_start + 1)
             ):
                 window_end = window_start + window_length
-                current_window = self.text_a[window_start:window_end]
+                current_window = self.text_a[
+                    window_start - extra_length : window_end + extra_length
+                ]
 
                 # 计算相似度
                 similarity = fuzz.ratio(text_b, current_window) / 100.0

@@ -38,7 +38,13 @@ main_dist/
 .python-version
 *.log
 *.lock
+*.txt
 
+# 发布文件
 *.dmg
 *.exe
-*.txt
+*.zip
+*.tar.gz
+cotcher-windows.zip
+cotcher-macos.dmg
+cotcher-linux.tar.gz

@@ -126,21 +126,28 @@ def create_macos_package():
     """创建macOS DMG包."""
     print("创建macOS DMG包...")
 
-    dist_dir = Path("dist/cotcher.app")
-    if not dist_dir.exists():
-        print("错误: dist/cotcher.app 不存在")
+    # 检查是否存在.app包或普通可执行文件
+    app_dir = Path("dist/cotcher.app")
+    exe_dir = Path("dist/cotcher")
+
+    if app_dir.exists():
+        source_dir = app_dir
+    elif exe_dir.exists():
+        source_dir = exe_dir
+    else:
+        print("错误: dist/cotcher.app 或 dist/cotcher 不存在")
         return
 
     # 使用hdiutil创建DMG
     dmg_name = "cotcher-macos.dmg"
-    result = subprocess.run(
+    result = subprocess.run(  # noqa: S603
         [
-            "hdiutil",
+            "/usr/bin/hdiutil",
             "create",
             "-volname",
             "Cotcher",
             "-srcfolder",
-            str(dist_dir),
+            str(source_dir),
             "-ov",
             "-format",
             "UDZO",

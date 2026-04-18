@@ -1,6 +1,3 @@
-#!/usr/bin/env python3
-"""Cotcher - 文本匹配自动化程序."""
-
 import sys
 import time
 
@@ -32,12 +29,23 @@ class ClipboardMonitor(QThread):
 
     def __init__(self):
         super().__init__()
-        self.clipboard = QApplication.clipboard()
+        self.clipboard = None
         self.last_text = ""
         self.running = True
 
     def run(self):
         """监控剪切板变化."""
+        # 在线程中初始化剪切板访问
+        from PyQt6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        if app is None:
+            return
+
+        self.clipboard = app.clipboard()
+        if self.clipboard is None:
+            return
+
         while self.running:
             try:
                 text = self.clipboard.text()
@@ -47,7 +55,7 @@ class ClipboardMonitor(QThread):
                 self.msleep(500)  # 每500ms检查一次
             except Exception:
                 # 静默处理剪切板访问异常
-                pass
+                self.msleep(1000)
 
     def stop(self):
         """停止监控."""

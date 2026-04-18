@@ -51,11 +51,7 @@ class TextMatcher:
             min_length = max(1, int(b_length * 0.8))  # 最小长度
             max_length = min(len(self.text_a), int(b_length * 1.2))  # 最大长度
 
-            best_match = ""
-            best_similarity = 0.0
-            best_position = 0
-
-            # 生成候选子串
+            # 生成候选子串，同时进行时间检查
             candidates = []
             for length in range(min_length, max_length + 1):
                 for start in range(len(self.text_a) - length + 1):
@@ -71,50 +67,47 @@ class TextMatcher:
                             )
                             return "无匹配文本", 0.0, 0, elapsed_time
 
+            if not candidates:
+                return "", 0.0, 0, time.time() - start_time
+
             # 使用 rapidfuzz 在所有候选中找到最佳匹配
-            if candidates:
-                # 检查是否超过时间阈值
-                elapsed_time = time.time() - start_time
-                if elapsed_time > self.time_threshold:
-                    print(
-                        f"搜索超时! 用时: {elapsed_time:.3f}秒, 阈值: {self.time_threshold}秒"
-                    )
-                    return "无匹配文本", 0.0, 0
+            # 提取所有候选文本进行批量处理
+            candidate_texts = [candidate[0] for candidate in candidates]
 
-                # 提取所有候选文本
-                candidate_texts = [candidate[0] for candidate in candidates]
+            # 使用 process.extract 找到前N个最佳匹配，然后进行精确匹配
+            results = process.extract(
+                text_b.lower(),
+                candidate_texts,
+                scorer=fuzz.ratio,
+                processor=str.lower,
+                limit=10,  # 只取前10个最佳匹配
+                score_cutoff=self.similarity_threshold * 100,
+            )
 
-                # 使用 process.extractOne 找到最佳匹配
-                result = process.extractOne(
-                    text_b.lower(),  # 转换为小写
-                    candidate_texts,
-                    scorer=fuzz.ratio,
-                    processor=str.lower,  # 处理器确保大小写不敏感
-                    score_cutoff=self.similarity_threshold * 100,  # 分数阈值
-                )
+            if results:
+                # 找到相似度最高的匹配
+                best_result = results[0]
+                best_match_text, best_score, _ = best_result
+                best_similarity = best_score / 100.0
 
-                if result:
-                    match_text, score, _ = result
-                    # 找到对应的位置
-                    for substring, start_pos in candidates:
-                        if substring == match_text:
-                            best_match = substring
-                            best_similarity = score / 100.0  # 转换为 0-1 范围
-                            best_position = start_pos
-                            break
+                # 找到对应的位置信息
+                best_position = 0
+                for substring, start_pos in candidates:
+                    if substring == best_match_text:
+                        best_position = start_pos
+                        break
 
-                    # 检查最终用时
-                    total_time = time.time() - start_time
-                    print("搜索完成!")
-                    print(f"候选数量: {len(candidates)}")
-                    print(f"搜索时间: {total_time:.3f}秒")
-                    print(f"最佳匹配相似度: {best_similarity:.3f}")
-                    print(f"最佳匹配文本: {best_match[:50]}...")
+                total_time = time.time() - start_time
+                print("搜索完成!")
+                print(f"候选数量: {len(candidates)}")
+                print(f"搜索时间: {total_time:.3f}秒")
+                print(f"最佳匹配相似度: {best_similarity:.3f}")
+                print(f"最佳匹配文本: {best_match_text[:50]}...")
 
-                    return best_match, best_similarity, best_position, total_time
-
-            print("未找到匹配!")
-            return "", 0.0, 0, time.time() - start_time
+                return best_match_text, best_similarity, best_position, total_time
+            # 没有找到满足阈值的匹配
+            total_time = time.time() - start_time
+            return "", 0.0, 0, total_time
 
         except Exception as e:
             print(f"匹配过程中出现错误: {e}")

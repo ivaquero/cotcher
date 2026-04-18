@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""打包脚本 - 使用PyInstaller打包Cotcher应用."""
+"""Build script - Package Cotcher application using PyInstaller."""
 
 import os
 import platform
@@ -10,16 +10,16 @@ from pathlib import Path
 
 
 def clean_build_files():
-    """清理构建文件."""
+    """Clean build files."""
     dirs_to_remove = ["build", "dist", "__pycache__"]
     for dir_name in dirs_to_remove:
         if os.path.exists(dir_name):
             shutil.rmtree(dir_name)
-            print(f"已删除: {dir_name}")
+            print(f"Deleted: {dir_name}")
 
 
 def create_spec_file():
-    """创建PyInstaller spec文件."""
+    """Create PyInstaller spec file."""
     spec_content = """# -*- mode: python ; coding: utf-8 -*-
 
 import platform
@@ -72,7 +72,7 @@ block_cipher = None
         icon=None,
     )
 
-    # 创建macOS .app包
+    # Create macOS .app package
     if platform.system() == 'Darwin':
         app = BUNDLE(
             exe,
@@ -92,14 +92,14 @@ block_cipher = None
 
     with open("cotcher.spec", "w", encoding="utf-8") as f:
         f.write(spec_content)
-    print("已创建: cotcher.spec")
+    print("Created: cotcher.spec")
 
 
 def build_executable():
-    """构建可执行文件."""
-    print("开始构建可执行文件...")
+    """Build executable file."""
+    print("Starting build executable...")
 
-    # macOS 构建 .app 包
+    # macOS build .app package
     if platform.system() == "Darwin":
         cmd = [
             sys.executable,
@@ -114,7 +114,7 @@ def build_executable():
             "--osx-bundle-identifier=com.cotcher.app",
         ]
     else:
-        # 其他平台构建普通可执行文件
+        # Other platforms build regular executable
         cmd = [
             sys.executable,
             "-m",
@@ -130,16 +130,16 @@ def build_executable():
     result = subprocess.run(cmd, capture_output=True, text=True)
 
     if result.returncode != 0:
-        print("构建失败:")
+        print("Build failed:")
         print(result.stderr)
         return False
 
-    print("构建成功!")
+    print("Build successful!")
     return True
 
 
 def create_package():
-    """创建分发包."""
+    """Create distribution package."""
     system = platform.system()
 
     if system == "Windows":
@@ -147,28 +147,28 @@ def create_package():
     elif system == "Darwin":
         create_macos_package()
     else:
-        print(f"不支持的平台: {system}")
+        print(f"Unsupported platform: {system}")
 
 
 def create_windows_package():
-    """创建Windows ZIP包."""
-    print("创建Windows ZIP包...")
+    """Create Windows ZIP package."""
+    print("Creating Windows ZIP package...")
 
     dist_dir = Path("dist/cotcher")
     if not dist_dir.exists():
-        print("错误: dist/cotcher 目录不存在")
+        print("Error: dist/cotcher directory does not exist")
         return
 
-    # 创建ZIP文件
+    # Create ZIP file
     shutil.make_archive("cotcher-windows", "zip", "dist", "cotcher")
-    print("已创建: cotcher-windows.zip")
+    print("Created: cotcher-windows.zip")
 
 
 def create_macos_package():
-    """创建macOS DMG包."""
-    print("创建macOS DMG包...")
+    """Create macOS DMG package."""
+    print("Creating macOS DMG package...")
 
-    # 检查是否存在.app包或普通可执行文件
+    # Check if .app package or regular executable exists
     app_dir = Path("dist/cotcher.app")
     exe_dir = Path("dist/cotcher")
 
@@ -177,10 +177,10 @@ def create_macos_package():
     elif exe_dir.exists():
         source_dir = exe_dir
     else:
-        print("错误: dist/cotcher.app 或 dist/cotcher 不存在")
+        print("Error: dist/cotcher.app or dist/cotcher does not exist")
         return
 
-    # 使用hdiutil创建DMG
+    # Use hdiutil to create DMG
     dmg_name = "cotcher-macos.dmg"
     result = subprocess.run(  # noqa: S603
         [
@@ -200,30 +200,30 @@ def create_macos_package():
     )
 
     if result.returncode == 0:
-        print(f"已创建: {dmg_name}")
+        print(f"Created: {dmg_name}")
     else:
-        print("DMG创建失败:")
+        print("DMG creation failed:")
         print(result.stderr)
 
 
 def main():
-    """主函数."""
-    print("Cotcher 打包工具")
+    """Main function."""
+    print("Cotcher Build Tool")
     print("==================")
 
-    # 清理旧的构建文件
+    # Clean old build files
     clean_build_files()
 
-    # 创建spec文件
+    # Create spec file
     create_spec_file()
 
-    # 构建可执行文件
+    # Build executable file
     if build_executable():
-        # 创建分发包
+        # Create distribution package
         create_package()
-        print("\n打包完成!")
+        print("\nPackaging complete!")
     else:
-        print("\n打包失败!")
+        print("\nPackaging failed!")
         sys.exit(1)
 
 

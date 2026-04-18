@@ -22,54 +22,73 @@ def create_spec_file():
     """创建PyInstaller spec文件."""
     spec_content = """# -*- mode: python ; coding: utf-8 -*-
 
+import platform
+
 block_cipher = None
 
-a = Analysis(
-    ['main.py'],
-    pathex=[],
-    binaries=[],
-    datas=[],
-    hiddenimports=[
-        'PyQt6.QtCore',
-        'PyQt6.QtGui',
-        'PyQt6.QtWidgets',
-        'rapidfuzz',
-    ],
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
-    noarchive=False,
-)
+    a = Analysis(
+        ['main.py'],
+        pathex=[],
+        binaries=[],
+        datas=[],
+        hiddenimports=[
+            'PyQt6.QtCore',
+            'PyQt6.QtGui',
+            'PyQt6.QtWidgets',
+            'rapidfuzz',
+        ],
+        hookspath=[],
+        hooksconfig={},
+        runtime_hooks=[],
+        excludes=[],
+        win_no_prefer_redirects=False,
+        win_private_assemblies=False,
+        cipher=block_cipher,
+        noarchive=False,
+    )
 
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
+    pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    [],
-    name='cotcher',
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=True,
-    upx_exclude=[],
-    runtime_tmpdir=None,
-    console=False,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon=None,
-)
-"""
+    exe = EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.zipfiles,
+        a.datas,
+        [],
+        name='cotcher',
+        debug=False,
+        bootloader_ignore_signals=False,
+        strip=False,
+        upx=True,
+        upx_exclude=[],
+        runtime_tmpdir=None,
+        console=False,
+        disable_windowed_traceback=False,
+        argv_emulation=False,
+        target_arch=None,
+        codesign_identity=None,
+        entitlements_file=None,
+        icon=None,
+    )
+
+    # 创建macOS .app包
+    if platform.system() == 'Darwin':
+        app = BUNDLE(
+            exe,
+            name='cotcher.app',
+            icon=None,
+            bundle_identifier='com.cotcher.app',
+            info_plist={
+                'CFBundleName': 'Cotcher',
+                'CFBundleDisplayName': 'Cotcher',
+                'CFBundleShortVersionString': '1.0.0',
+                'CFBundleVersion': '1.0.0',
+                'CFBundleIdentifier': 'com.cotcher.app',
+                'NSHighResolutionCapable': 'True',
+            },
+        )
+    """
 
     with open("cotcher.spec", "w", encoding="utf-8") as f:
         f.write(spec_content)
@@ -80,12 +99,35 @@ def build_executable():
     """构建可执行文件."""
     print("开始构建可执行文件...")
 
-    # 使用spec文件构建
-    result = subprocess.run(
-        [sys.executable, "-m", "PyInstaller", "cotcher.spec", "--clean", "--noconfirm"],
-        capture_output=True,
-        text=True,
-    )
+    # macOS 构建 .app 包
+    if platform.system() == "Darwin":
+        cmd = [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "main.py",
+            "--name=cotcher",
+            "--windowed",
+            "--onefile",
+            "--clean",
+            "--noconfirm",
+            "--osx-bundle-identifier=com.cotcher.app",
+        ]
+    else:
+        # 其他平台构建普通可执行文件
+        cmd = [
+            sys.executable,
+            "-m",
+            "PyInstaller",
+            "main.py",
+            "--name=cotcher",
+            "--windowed",
+            "--onefile",
+            "--clean",
+            "--noconfirm",
+        ]
+
+    result = subprocess.run(cmd, capture_output=True, text=True)
 
     if result.returncode != 0:
         print("构建失败:")

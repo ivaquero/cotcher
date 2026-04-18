@@ -37,6 +37,8 @@ main_dist/
 .ruff_cache
 .python-version
 *.log
-
-*.txt
 *.lock
+
+*.dmg
+*.exe
+*.txt

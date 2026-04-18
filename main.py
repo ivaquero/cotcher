@@ -157,6 +157,7 @@ class MainWindow(QMainWindow):
         control_layout.addWidget(QLabel("自动复制"), 3, 0)
         self.auto_copy_checkbox = QCheckBox("匹配成功后自动复制文本C到剪切板")
         self.auto_copy_checkbox.setChecked(True)  # 默认启用
+        self.auto_copy_checkbox.stateChanged.connect(self.update_copy_button_visibility)
         control_layout.addWidget(self.auto_copy_checkbox, 3, 1)
 
         layout.addWidget(control_group)
@@ -188,6 +189,12 @@ class MainWindow(QMainWindow):
         status_layout.addWidget(self.similarity_label)
         status_layout.addWidget(self.time_label)
         display_layout.addLayout(status_layout, 2, 0, 1, 2)
+
+        # 手动复制按钮
+        self.copy_button = QPushButton("复制文本C到剪切板")
+        self.copy_button.clicked.connect(self.manual_copy_text_c)
+        self.copy_button.setEnabled(False)  # 初始禁用
+        display_layout.addWidget(self.copy_button, 3, 0, 1, 2)
 
         layout.addWidget(display_group)
 
@@ -227,6 +234,15 @@ class MainWindow(QMainWindow):
         """更新时间阈值."""
         self.time_threshold = value
 
+    def update_copy_button_visibility(self):
+        """根据自动复制状态更新复制按钮的显示."""
+        if self.auto_copy_checkbox.isChecked():
+            # 自动复制开启时，隐藏手动复制按钮
+            self.copy_button.hide()
+        else:
+            # 自动复制关闭时，显示手动复制按钮
+            self.copy_button.show()
+
     def on_clipboard_change(self, text_b):
         """处理剪切板变化."""
         self.clipboard_text_edit.setPlainText(text_b)
@@ -251,6 +267,7 @@ class MainWindow(QMainWindow):
             self.status_label.setText("状态: 无匹配文本")
             self.similarity_label.setText(f"相似度: {similarity * 100:.1f}%")
             self.result_text_edit.clear()
+            self.copy_button.setEnabled(False)  # 禁用复制按钮
         else:
             self.status_label.setText("状态: 匹配成功")
             self.similarity_label.setText(f"相似度: {similarity * 100:.1f}%")
@@ -264,6 +281,9 @@ class MainWindow(QMainWindow):
                 clipboard = QApplication.clipboard()
                 clipboard.setText(text_c)
 
+            # 启用复制按钮（只有在有匹配结果时）
+            self.copy_button.setEnabled(True)
+
     def highlight_common_parts(self, text_b, text_c):
         """高亮显示相同部分."""
         # 使用简单的高亮方法：显示文本C并用红色标记与B相同的部分
@@ -276,6 +296,15 @@ class MainWindow(QMainWindow):
         if fuzz.ratio(text_b, text_c) > 90:
             cursor.select(QTextCursor.SelectionType.Document)
             cursor.setCharFormat(format_red)
+
+    def manual_copy_text_c(self):
+        """手动复制文本C到剪切板."""
+        text_c = self.result_text_edit.toPlainText()
+        if text_c:
+            clipboard = QApplication.clipboard()
+            clipboard.setText(text_c)
+            # 显示复制成功提示
+            QMessageBox.information(self, "复制成功", "文本C已复制到剪切板！")
 
     def closeEvent(self, event):
         """关闭事件."""

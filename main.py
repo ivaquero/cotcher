@@ -269,7 +269,7 @@ class MainWindow(QMainWindow):
     def select_file(self):
         """选择文本文件."""
         file_path, _ = QFileDialog.getOpenFileName(
-            self, "选择文本文件", "", "文本文件 (*.txt);;所有文件 (*.*)"
+            self, "选择文本文件", "", "文本文件 (*.txt);;Markdown文件 (*.md)"
         )
         if file_path:
             self.load_file(file_path)

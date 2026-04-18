@@ -33,7 +33,7 @@ Cotcher（Copy-and-Matcher）是一个文本匹配自动化程序，用于匹配
   - 显示搜索匹配用时，单位秒
   - 实时显示系统剪切板文本
 - 打包发布
-  - 使用 pyinstaller 打包
+  - 使用 Nuikta 打包
   - Windows：生成.zip
   - MacOS：生成.dmg
   - Linux：生成.tar.gz 包

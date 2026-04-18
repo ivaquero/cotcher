@@ -23,10 +23,10 @@ def test_time_threshold():
     matcher = TextMatcher(text_a, similarity_threshold=0.6, time_threshold=10.0)
 
     start_time = time.time()
-    best_match, similarity, position = matcher.find_best_match(text_b)
+    best_match, similarity, position, search_time = matcher.find_best_match(text_b)
     elapsed_time = time.time() - start_time
 
-    print(f"搜索用时: {elapsed_time:.3f}秒")
+    print(f"搜索用时: {search_time:.3f}秒")
     print(f"最佳匹配: {best_match[:30]}...")
     print(f"相似度: {similarity:.3f}")
     print(f"位置: {position}")
@@ -41,10 +41,10 @@ def test_time_threshold():
     matcher_fast = TextMatcher(text_a, similarity_threshold=0.6, time_threshold=0.001)
 
     start_time = time.time()
-    best_match, similarity, position = matcher_fast.find_best_match(text_b)
+    best_match, similarity, position, search_time = matcher_fast.find_best_match(text_b)
     elapsed_time = time.time() - start_time
 
-    print(f"搜索用时: {elapsed_time:.3f}秒")
+    print(f"搜索用时: {search_time:.3f}秒")
     print(f"最佳匹配: {best_match}")
     print(f"相似度: {similarity:.3f}")
     print(f"位置: {position}")
@@ -59,10 +59,12 @@ def test_time_threshold():
     matcher_medium = TextMatcher(text_a, similarity_threshold=0.6, time_threshold=1.0)
 
     start_time = time.time()
-    best_match, similarity, position = matcher_medium.find_best_match(text_b)
+    best_match, similarity, position, search_time = matcher_medium.find_best_match(
+        text_b
+    )
     elapsed_time = time.time() - start_time
 
-    print(f"搜索用时: {elapsed_time:.3f}秒")
+    print(f"搜索用时: {search_time:.3f}秒")
     print(f"最佳匹配: {best_match[:30]}...")
     print(f"相似度: {similarity:.3f}")
     print(f"位置: {position}")

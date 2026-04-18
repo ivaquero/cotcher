@@ -62,6 +62,15 @@ class TextMatcher:
                     substring = self.text_a[start : start + length]
                     candidates.append((substring, start))
 
+                    # 定期检查时间阈值 - 每1000个候选检查一次
+                    if len(candidates) % 1000 == 0:
+                        elapsed_time = time.time() - start_time
+                        if elapsed_time > self.time_threshold:
+                            print(
+                                f"搜索超时! 用时: {elapsed_time:.3f}秒, 阈值: {self.time_threshold}秒"
+                            )
+                            return "无匹配文本", 0.0, 0, elapsed_time
+
             # 使用 rapidfuzz 在所有候选中找到最佳匹配
             if candidates:
                 # 检查是否超过时间阈值

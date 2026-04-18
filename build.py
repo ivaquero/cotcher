@@ -127,7 +127,7 @@ def build_executable():
             "--noconfirm",
         ]
 
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
 
     if result.returncode != 0:
         print("Build failed:")
@@ -154,13 +154,13 @@ def create_windows_package():
     """Create Windows ZIP package."""
     print("Creating Windows ZIP package...")
 
-    dist_dir = Path("dist/cotcher")
+    dist_dir = Path("dist/cotcher.exe")
     if not dist_dir.exists():
         print("Error: dist/cotcher directory does not exist")
         return
 
     # Create ZIP file
-    shutil.make_archive("cotcher-windows", "zip", "dist", "cotcher")
+    shutil.make_archive("cotcher-windows", "zip", "dist", "cotcher.exe")
     print("Created: cotcher-windows.zip")
 
 
@@ -170,12 +170,9 @@ def create_macos_package():
 
     # Check if .app package or regular executable exists
     app_dir = Path("dist/cotcher.app")
-    exe_dir = Path("dist/cotcher")
 
     if app_dir.exists():
         source_dir = app_dir
-    elif exe_dir.exists():
-        source_dir = exe_dir
     else:
         print("Error: dist/cotcher.app or dist/cotcher does not exist")
         return

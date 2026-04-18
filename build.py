@@ -201,9 +201,8 @@ def build_executable():
         "--onefile",  # Single file output
         "--remove-output",  # Clean build files after successful build
         "--assume-yes-for-downloads",  # Auto-download dependencies
-        "--python-flag=-O2",  # Python optimization level 2
+        "--python-flag=no_asserts",  # Python optimization: remove asserts
         "--lto=yes",  # Link-time optimization
-        "--disable-console",  # GUI application (no console)
     ]
 
     # Platform-specific options
@@ -214,13 +213,16 @@ def build_executable():
             "--macos-app-name=Cotcher",
             "--macos-app-version=1.0.0",
             "--macos-signed-app-name=com.cotcher.app",
+            "--macos-app-console-mode=disable",  # Disable console on macOS
         ]
     elif platform.system() == "Windows":
         cmd = [
             *base_cmd,
-            "--windows-disable-console",  # Windows GUI mode
+            "--windows-console-mode=disable",  # Disable console window
         ]
     else:  # Linux
+        # Linux doesn't have a direct console disable option in Nuitka
+        # The console behavior is controlled by how the application is launched
         cmd = base_cmd
 
     # Add module includes for required packages

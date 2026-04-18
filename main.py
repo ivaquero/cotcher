@@ -157,7 +157,7 @@ class MainWindow(QMainWindow):
         # 自动复制选项
         control_layout.addWidget(QLabel("自动复制"), 3, 0)
         self.auto_copy_checkbox = QCheckBox("匹配成功后自动复制文本C到剪切板")
-        self.auto_copy_checkbox.setChecked(True)  # 默认启用
+        self.auto_copy_checkbox.setChecked(False)  # 默认关闭
         self.auto_copy_checkbox.stateChanged.connect(self.update_copy_button_visibility)
         control_layout.addWidget(self.auto_copy_checkbox, 3, 1)
 
@@ -286,7 +286,7 @@ class MainWindow(QMainWindow):
             self.copy_button.setEnabled(True)
 
     def highlight_common_parts(self, text_b, text_c):
-        """高亮显示相同部分 - 只高亮文本C中与文本B相同的连续字符序列."""
+        """高亮显示相同部分 - 高亮所有文本C和文本B相同的单词（不一定连续）."""
         # 清除之前的高亮
         cursor = self.result_text_edit.textCursor()
         cursor.select(QTextCursor.SelectionType.Document)
@@ -298,34 +298,45 @@ class MainWindow(QMainWindow):
         format_red.setForeground(QColor("red"))
         format_red.setFontWeight(QFont.Weight.Bold)
 
-        # 使用更智能的匹配算法找到相同的连续字符序列
+        # 提取文本B中的所有单词（支持中英文）
+        # 使用更智能的分词：提取中文词语和英文单词
+        b_words = []
 
-        # 提取文本B中的关键字符（去除标点和空格）
-        b_words = re.findall(r"\w+", text_b.lower())
-        b_chars = "".join(b_words)
+        # 提取英文单词
+        english_words = re.findall(r"[a-zA-Z]+", text_b)
+        b_words.extend(english_words)
 
-        # 在文本C中查找这些字符序列
+        # 提取中文词语（2-4个字符）
+        chinese_text = re.sub(r"[a-zA-Z0-9\s\W]+", " ", text_b)
+        chinese_words = chinese_text.split()
+        b_words.extend(chinese_words)
+
+        # 去除空字符串和单字符
+        b_words = [word for word in b_words if len(word) > 1]
+
+        # 在文本C中查找所有匹配的单词
         text_c_lower = text_c.lower()
 
-        # 查找最长的匹配序列
-        max_match = ""
-        for start in range(len(b_chars)):
-            for end in range(start + 1, len(b_chars) + 1):
-                substring = b_chars[start:end]
-                if substring in text_c_lower and len(substring) > len(max_match):
-                    max_match = substring
+        # 高亮所有匹配的单词
+        for word in b_words:
+            word_lower = word.lower()
+            start_pos = 0
+            while True:
+                start_pos = text_c_lower.find(word_lower, start_pos)
+                if start_pos == -1:
+                    break
 
-        # 高亮显示找到的最长匹配序列
-        if max_match:
-            start_pos = text_c_lower.find(max_match)
-            if start_pos != -1:
+                # 高亮这个单词
                 cursor.setPosition(start_pos)
                 cursor.movePosition(
                     QTextCursor.MoveOperation.Right,
                     QTextCursor.MoveMode.KeepAnchor,
-                    len(max_match),
+                    len(word),
                 )
                 cursor.setCharFormat(format_red)
+
+                # 继续查找下一个匹配
+                start_pos += 1
 
     def manual_copy_text_c(self):
         """手动复制文本C到剪切板."""

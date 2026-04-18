@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from rapidfuzz import fuzz, process
+from rapidfuzz import fuzz
 
 
 class TextMatcher:
@@ -38,80 +38,68 @@ class TextMatcher:
         self.time_threshold = time_threshold
 
     def find_best_match(self, text_b: str) -> tuple[str, float, int, float]:
-        """在文本A中找到与文本B最匹配的段落，返回(匹配文本, 相似度, 位置, 搜索时间)."""
-        if not text_b or not self.text_a:
-            return "", 0.0, 0, 0.0
+        """在文本A中搜索与文本B相似度最高的片段.
 
+        Args:
+            text_b: 待匹配的文本
+
+        Returns:
+            tuple: (最佳匹配片段, 相似度, 匹配位置, 搜索用时)
+                  如果超时或找不到匹配，返回 ("无匹配文本", 0.0, -1, 超时时间)
+        """
         start_time = time.time()
 
-        # 使用 rapidfuzz 进行高效匹配
-        try:
-            # 计算搜索范围 - 基于文本B的长度
-            b_length = len(text_b)
-            min_length = max(1, int(b_length * 0.8))  # 最小长度
-            max_length = min(len(self.text_a), int(b_length * 1.2))  # 最大长度
+        if not text_b or not self.text_a:
+            return ("无匹配文本", 0.0, -1, time.time() - start_time)
 
-            # 生成候选子串，同时进行时间检查
-            candidates = []
-            for length in range(min_length, max_length + 1):
-                for start in range(len(self.text_a) - length + 1):
-                    substring = self.text_a[start : start + length]
-                    candidates.append((substring, start))
+        text_b_length = len(text_b)
+        min_length = int(text_b_length * 0.9)  # -10%
+        max_length = int(text_b_length * 1.1)  # +10%
 
-                    # 定期检查时间阈值 - 每1000个候选检查一次
-                    if len(candidates) % 1000 == 0:
-                        elapsed_time = time.time() - start_time
-                        if elapsed_time > self.time_threshold:
-                            print(
-                                f"搜索超时! 用时: {elapsed_time:.3f}秒, 阈值: {self.time_threshold}秒"
-                            )
-                            return "无匹配文本", 0.0, 0, elapsed_time
+        # 确保最小长度至少为1
+        min_length = max(1, min_length)
 
-            if not candidates:
-                return "", 0.0, 0, time.time() - start_time
+        best_match = ""
+        best_similarity = 0.0
+        best_position = -1
 
-            # 使用 rapidfuzz 在所有候选中找到最佳匹配
-            # 提取所有候选文本进行批量处理
-            candidate_texts = [candidate[0] for candidate in candidates]
+        # 滑动窗口搜索
+        text_a_length = len(self.text_a)
 
-            # 使用 process.extract 找到前N个最佳匹配，然后进行精确匹配
-            results = process.extract(
-                text_b.lower(),
-                candidate_texts,
-                scorer=fuzz.ratio,
-                processor=str.lower,
-                limit=10,  # 只取前10个最佳匹配
-                score_cutoff=self.similarity_threshold * 100,
-            )
+        for window_start in range(text_a_length):
+            # 检查是否超时
+            current_time = time.time()
+            if current_time - start_time > self.time_threshold:
+                return ("无匹配文本", 0.0, -1, current_time - start_time)
 
-            if results:
-                # 找到相似度最高的匹配
-                best_result = results[0]
-                best_match_text, best_score, _ = best_result
-                best_similarity = best_score / 100.0
+            # 尝试不同长度的窗口
+            for window_length in range(
+                min_length, min(max_length + 1, text_a_length - window_start + 1)
+            ):
+                window_end = window_start + window_length
+                current_window = self.text_a[window_start:window_end]
 
-                # 找到对应的位置信息
-                best_position = 0
-                for substring, start_pos in candidates:
-                    if substring == best_match_text:
-                        best_position = start_pos
-                        break
+                # 计算相似度
+                similarity = fuzz.ratio(text_b, current_window) / 100.0
 
-                total_time = time.time() - start_time
-                print("搜索完成!")
-                print(f"候选数量: {len(candidates)}")
-                print(f"搜索时间: {total_time:.3f}秒")
-                print(f"最佳匹配相似度: {best_similarity:.3f}")
-                print(f"最佳匹配文本: {best_match_text[:50]}...")
+                # 更新最佳匹配
+                if similarity > best_similarity:
+                    best_similarity = similarity
+                    best_match = current_window
+                    best_position = window_start
 
-                return best_match_text, best_similarity, best_position, total_time
-            # 没有找到满足阈值的匹配
-            total_time = time.time() - start_time
-            return "", 0.0, 0, total_time
+                # 如果找到完全匹配，可以提前返回
+                if similarity >= 1.0:
+                    search_time = time.time() - start_time
+                    return (best_match, best_similarity, best_position, search_time)
 
-        except Exception as e:
-            print(f"匹配过程中出现错误: {e}")
-            return "", 0.0, 0, time.time() - start_time
+        search_time = time.time() - start_time
+
+        # 如果没有找到任何匹配，返回默认值
+        if best_similarity == 0.0:
+            return ("无匹配文本", 0.0, -1, search_time)
+
+        return (best_match, best_similarity, best_position, search_time)
 
 
 class ClipboardMonitor(QThread):

@@ -31,7 +31,7 @@ class TextMatcher:
         self,
         text_a: str,
         similarity_threshold: float = 0.8,
-        time_threshold: float = 15.0,
+        time_threshold: float = 20.0,
     ):
         self.text_a = text_a
         self.similarity_threshold = similarity_threshold
@@ -144,7 +144,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.text_a_content = ""
         self.similarity_threshold = 0.8
-        self.time_threshold = 30.0
+        self.time_threshold = 20.0
         self.init_ui()
         self.setup_clipboard_monitor()
 

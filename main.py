@@ -5,6 +5,7 @@ from PyQt6.QtCore import QThread, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PyQt6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QDoubleSpinBox,
     QFileDialog,
     QGridLayout,
@@ -152,6 +153,12 @@ class MainWindow(QMainWindow):
         self.time_spinbox.valueChanged.connect(self.update_time_threshold)
         control_layout.addWidget(self.time_spinbox, 2, 1)
 
+        # 自动复制选项
+        control_layout.addWidget(QLabel("自动复制"), 3, 0)
+        self.auto_copy_checkbox = QCheckBox("匹配成功后自动复制文本C到剪切板")
+        self.auto_copy_checkbox.setChecked(True)  # 默认启用
+        control_layout.addWidget(self.auto_copy_checkbox, 3, 1)
+
         layout.addWidget(control_group)
 
         # 显示区域
@@ -252,9 +259,10 @@ class MainWindow(QMainWindow):
             # 高亮显示相同部分
             self.highlight_common_parts(text_b, text_c)
 
-            # 复制到剪切板
-            clipboard = QApplication.clipboard()
-            clipboard.setText(text_c)
+            # 根据复选框状态决定是否复制到剪切板
+            if self.auto_copy_checkbox.isChecked():
+                clipboard = QApplication.clipboard()
+                clipboard.setText(text_c)
 
     def highlight_common_parts(self, text_b, text_c):
         """高亮显示相同部分."""

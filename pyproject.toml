@@ -32,7 +32,6 @@ line-length = 88
 docstring-code-format = true
 docstring-code-line-length = 60
 line-ending = "lf"
-skip-magic-trailing-comma = true
 
 [tool.ruff.lint]
 extend-select = [

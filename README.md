@@ -1,6 +1,6 @@
 # Cotcher
 
-Cotcher（Copy and Match） 是一个文本匹配自动化程序，用于匹配剪切板中的文本。
+Cotcher（Copy-and-Matcher）是一个文本匹配自动化程序，用于匹配剪切板中的文本。
 
 ## 工作流程
 

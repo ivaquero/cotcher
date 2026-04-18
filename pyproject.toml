@@ -8,6 +8,7 @@ dependencies = [
   "pyinstaller>=6.19.0",
   "pyqt6>=6.6.0",
   "rapidfuzz>=3.5.0",
+  "ruff>=0.15.11",
 ]
 
 [project.optional-dependencies]
@@ -64,7 +65,16 @@ extend-select = [
   "UP"
 ]
 fixable = ["ALL"]
-ignore = ["EM101", "EM102", "ISC001", "E501", "RUF001", "RUF002", "RUF003"]
+ignore = [
+  "EM101",
+  "EM102",
+  "ISC001",
+  "E501",
+  "RUF001",
+  "RUF002",
+  "RUF003",
+  "S110"
+]
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"

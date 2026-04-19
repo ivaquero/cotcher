@@ -5,11 +5,9 @@ description = "文本匹配自动化程序"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-  "nuitka>=4.0.1",
   "pyinstaller>=6.19.0",
   "pyside6-essentials>=6.11.0",
   "rapidfuzz>=3.11.0",
-  "ruff>=0.15.11",
 ]
 
 [project.optional-dependencies]

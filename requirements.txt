@@ -1,3 +1,0 @@
-nuitka>4.0.1
-pyside6>=6.6.0
-rapidfuzz>=3.5.0

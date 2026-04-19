@@ -19,7 +19,7 @@ Cotcher（Copy-and-Matcher）是一个文本匹配自动化程序，用于匹配
 
 - 使用 uv 管理工程
 - 只允许使用如下第三方包
-  - pyqt6
+  - pyside6-essentials
   - rapidfuzz
 - GUI
   - 能选择搜索的目标文本路径（文本A路径）
@@ -33,7 +33,7 @@ Cotcher（Copy-and-Matcher）是一个文本匹配自动化程序，用于匹配
   - 显示搜索匹配用时，单位秒
   - 实时显示系统剪切板文本
 - 打包发布
-  - 使用 Nuitka 打包
+  - 使用 PyInstaller 打包
   - Windows：生成.zip
   - MacOS：生成.dmg
   - Linux：生成.tar.gz 包
@@ -59,37 +59,6 @@ uv pip install -e .
 
 ```bash
 python main.py
-```
-
-### 打包发布
-
-#### 使用 Nuitka 打包
-
-```bash
-# 安装打包工具
-uv add nuitka
-
-# 运行打包脚本
-python build.py
-```
-
-打包脚本会自动：
-
-- 创建优化的独立可执行文件
-- 生成平台特定的安装包（Windows: .zip, macOS: .dmg, Linux: .tar.gz）
-- 应用各种优化（链接时优化、移除调试符号等）
-
-#### 打包选项
-
-```bash
-# 查看帮助
-python build.py --help
-
-# 构建最小版本（用于测试）
-python build.py --minimal
-
-# 仅构建可执行文件（不创建安装包）
-python build.py --no-package
 ```
 
 ## 使用说明

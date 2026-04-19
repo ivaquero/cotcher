@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build script - Package Cotcher application using Nuitka."""
+"""Build script - Package Cotcher application using PyInstaller."""
 
 import os
 import platform
@@ -18,50 +18,75 @@ def clean_build_files():
             print(f"Deleted: {dir_name}")
 
 
-def analyze_build_size():
-    """Analyze the size of built executable and provide optimization suggestions."""
-    # Look for executable files
-    patterns = ["cotcher", "cotcher.exe", "cotcher-minimal", "cotcher-minimal.exe"]
-    executable_files = [
-        file_path
-        for pattern in patterns
-        for file_path in Path(".").rglob(pattern)
-        if file_path.is_file()
-    ]
-
-    if not executable_files:
-        print("No executable files found to analyze.")
+def analyze_dist_size():
+    """Analyze the size of files in dist directory and provide optimization suggestions."""
+    if not os.path.exists("dist"):
         return None
 
-    print("\nAnalyzing build size...")
+    print("\nAnalyzing dist directory size...")
 
     total_size = 0
     file_sizes = []
 
     # Calculate total size and collect file information
-    for exe_path in executable_files:
-        size = exe_path.stat().st_size
-        total_size += size
-        file_sizes.append((exe_path, size))
+    for file_path in Path("dist").rglob("*"):
+        if file_path.is_file():
+            size = file_path.stat().st_size
+            total_size += size
+            file_sizes.append((file_path, size))
 
     # Sort by size (largest first)
     file_sizes.sort(key=lambda x: x[1], reverse=True)
 
-    print(f"Total build size: {total_size / (1024 * 1024):.1f} MB")
-    print("\nBuilt executables:")
+    print(f"Total dist size: {total_size / (1024 * 1024):.1f} MB")
+    print("\nLargest files:")
 
-    # Show all executable files
-    for i, (file_path, size) in enumerate(file_sizes):
+    # Show top 10 largest files
+    for i, (file_path, size) in enumerate(file_sizes[:10]):
         size_mb = size / (1024 * 1024)
-        print(f"{i + 1:2d}. {file_path} - {size_mb:.1f} MB")
+        rel_path = file_path.relative_to(Path("dist"))
+        print(f"{i + 1:2d}. {rel_path} - {size_mb:.1f} MB")
 
     # Provide optimization suggestions
-    print("\nNuitka optimization suggestions:")
-    print("- Use --lto=yes for link-time optimization")
-    print("- Use --strip to remove debug symbols")
-    print("- Use --python-flag=-O2 for Python bytecode optimization")
-    print("- Exclude unnecessary modules with --nofollow-import-to")
-    print("- Consider using --low-memory for memory-constrained builds")
+    print("\nOptimization suggestions:")
+
+    # Check for large Python libraries
+    large_libs = [
+        path
+        for path, size in file_sizes
+        if size > 5 * 1024 * 1024
+        and any(
+            lib in str(path)
+            for lib in ["numpy", "scipy", "pandas", "matplotlib", "tensorflow", "torch"]
+        )
+    ]
+    if large_libs:
+        print("- Consider excluding large scientific libraries if not needed")
+
+    # Check for debug symbols
+    debug_files = [
+        path for path, size in file_sizes if str(path).endswith((".pdb", ".dSYM"))
+    ]
+    if debug_files:
+        print(f"- Found {len(debug_files)} debug symbol files that can be removed")
+
+    # Check for unnecessary files
+    unnecessary_patterns = [
+        "test",
+        "doc",
+        "example",
+        "demo",
+        "__pycache__",
+        ".pyc",
+        ".pyo",
+    ]
+    unnecessary_files = [
+        path
+        for path, size in file_sizes
+        if any(pattern in str(path).lower() for pattern in unnecessary_patterns)
+    ]
+    if unnecessary_files:
+        print(f"- Found {len(unnecessary_files)} potentially unnecessary files")
 
     return total_size
 
@@ -122,133 +147,134 @@ def clean_unnecessary_files():
         print(f"Removed {removed_count} unnecessary files ({size_mb:.1f} MB) from dist")
 
 
-def create_nuitka_config():
-    """Create Nuitka configuration file for optimal build settings."""
-    config_content = """# Nuitka configuration for Cotcher application
+def create_spec_file():
+    """Create optimized PyInstaller spec file for minimal size."""
+    spec_content = """# -*- mode: python ; coding: utf-8 -*-
 
-# Main application settings
-main:
-  script: main.py
-  output: cotcher
-  mode: app  # GUI application mode
+import platform
 
-# Optimization settings
-optimization:
-  python_flags: -O2  # Python optimization level 2
-  strip: true        # Strip debug symbols
-  lto: true          # Link-time optimization
+block_cipher = None
 
-# Include/exclude modules
-include:
-  # Required PyQt6 modules
-  - PyQt6.QtCore
-  - PyQt6.QtGui
-  - PyQt6.QtWidgets
-  - rapidfuzz
+# Exclude large unnecessary modules to reduce size (基于import分析结果)
+EXCLUDED_MODULES = [
+    # 标准库模块 (基于实际分析结果)
+    'uuid', 'codecs', 'email', 'socket', 'itertools', 'ftplib', 'secrets', 'html', 'math', 'hashlib', 'trace', 'locale', 'keyword', 'pickletools', 'atexit', 'tempfile', 'rlcompleter', 'inspect', 'xml', 'csv', 'abc', 'dis', 'gettext', 'pdb', 'enum', 'contextvars', 'functools', 'timeit', 'statistics', 'hmac', 'gc', 'dbm', 'weakref', 'struct', 'calendar', 'symbol', 'signal', 'pickle', 'mailbox', 'ctypes', 'code', 'multiprocessing', 'faulthandler', 'shelve', 'asyncio', 'os', 'dataclasses', 'stringprep', 'copy', 'sqlite3', 'threading', 'token', 'tokenize', 'pprint', 'cmath', 'profile', 'fractions', 'typing', 'subprocess', 'py_compile', 'gzip', 'pyclbr', 'lzma', 'random', 'shutil', 'bz2', 'array', 'xmlrpc', 'http', 'datetime', 'mmap', 'pstats', 'reprlib', 'codeop', 'readline', 'graphlib', 'wsgiref', 'decimal', '__future__', 'tracemalloc', 'json', 'concurrent', 'encodings', 'smtplib', 'collections', 'urllib', 'tarfile', 'warnings', 'cProfile', 'symtable', 'linecache', 'compileall', 'numbers', 'filecmp', 'zipfile', 'ssl', 'contextlib', 'types', 'unicodedata', 'traceback',
+    # 大型科学计算库
+    'numpy', 'scipy', 'pandas', 'matplotlib', 'sklearn', 'tensorflow', 'torch',
+    # Web框架
+    'django', 'flask', 'tornado', 'fastapi', 'requests', 'urllib3', 'aiohttp',
+    # 数据库库
+    'sqlalchemy', 'pymongo', 'redis',
+    # 其他大型模块
+    'tkinter', 'idlelib', 'turtle', 'pygame', 'PIL', 'pillow',
+    # 开发工具
+    'pdb', 'profile', 'cProfile', 'trace', 'traceback', 'doctest',
+    # 测试框架
+    'pytest', 'unittest', 'test', 'testing',
+    # Qt未使用的模块
+    'PyQt6.QtWebEngine', 'PyQt6.QtWebKit', 'PyQt6.QtMultimedia', 'PyQt6.QtNetwork',
+    'PyQt6.QtOpenGL', 'PyQt6.QtSql', 'PyQt6.QtTest', 'PyQt6.QtXml',
+]
 
-exclude:
-  # Exclude unnecessary standard library modules
-  - tkinter
-  - turtle
-  - idlelib
-  - test
-  - unittest
-  - pytest
-  - numpy
-  - scipy
-  - pandas
-  - matplotlib
-  - sklearn
-  - tensorflow
-  - torch
-  - django
-  - flask
-  - requests
-  - urllib3
-  - sqlalchemy
-  - pymongo
-  - redis
+# PyQt6 minimal imports - 基于实际分析结果
+PYQT6_MODULES = [
+    'PyQt6.QtCore',
+    'PyQt6.QtGui',
+    'PyQt6.QtWidgets',
+]
 
-# Platform-specific settings
-macos:
-  bundle: true
-  bundle_name: Cotcher
-  bundle_identifier: com.cotcher.app
-  app_icon: null
+a = Analysis(
+    ['main.py'],
+    pathex=[],
+    binaries=[],
+    datas=[],
+    hiddenimports=PYQT6_MODULES + ['rapidfuzz'],
+    hookspath=[],
+    hooksconfig={},
+    runtime_hooks=[],
+    excludes=EXCLUDED_MODULES,
+    win_no_prefer_redirects=False,
+    win_private_assemblies=False,
+    cipher=block_cipher,
+    noarchive=False,
+    optimize=2,  # Enable Python bytecode optimization
+)
 
-windows:
-  console: false  # GUI application (no console)
-  icon: null
+pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher, optimize=2)
+
+exe = EXE(
+    pyz,
+    a.scripts,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    [],
+    name='cotcher',
+    debug=False,
+    bootloader_ignore_signals=False,
+    strip=True,  # Enable binary stripping
+    upx=True,
+    upx_exclude=['vcruntime140.dll'],  # Exclude problematic DLLs from UPX
+    runtime_tmpdir=None,
+    console=False,
+    disable_windowed_traceback=True,
+    argv_emulation=False,
+    target_arch=None,
+    codesign_identity=None,
+    entitlements_file=None,
+    icon=None,
+)
+
+# Create macOS .app package
+if platform.system() == 'Darwin':
+    app = BUNDLE(
+        exe,
+        name='cotcher.app',
+        icon=None,
+        bundle_identifier='com.cotcher.app',
+        info_plist={
+            'CFBundleName': 'Cotcher',
+            'CFBundleDisplayName': 'Cotcher',
+            'CFBundleShortVersionString': '1.0.0',
+            'CFBundleVersion': '1.0.0',
+            'CFBundleIdentifier': 'com.cotcher.app',
+            'NSHighResolutionCapable': 'True',
+            'LSUIElement': 'False',  # Show in dock
+        },
+    )
 """
 
-    with open("nuitka_config.yml", "w", encoding="utf-8") as f:
-        f.write(config_content)
-    print("Created: nuitka_config.yml")
+    with open("cotcher.spec", "w", encoding="utf-8") as f:
+        f.write(spec_content)
+    print("Created: cotcher.spec")
 
 
 def build_executable():
-    """Build executable file with size optimization using Nuitka."""
-    print("Starting build executable with Nuitka...")
+    """Build executable file with size optimization."""
+    print("Starting build executable...")
 
-    # Base Nuitka command with optimization flags
+    # Base PyInstaller command with optimization flags
     base_cmd = [
-        "uv",
-        "run",
-        "python",
+        sys.executable,
         "-m",
-        "nuitka",
+        "PyInstaller",
         "main.py",
-        "--output-filename=cotcher",
-        "--standalone",  # Create standalone executable
-        "--enable-plugin=pyside6",
-        "--remove-output",  # Clean build files after successful build
-        "--assume-yes-for-downloads",  # Auto-download dependencies
-        "--python-flag=no_asserts",  # Python optimization: remove asserts
-        "--lto=yes",  # Link-time optimization
+        "--name=cotcher",
+        "--windowed",
+        "--onefile",
+        "--clean",
+        "--noconfirm",
+        "--strip",  # Strip debug symbols
+        "--optimize=2",  # Python bytecode optimization
+        "--noupx",  # Disable UPX for now to avoid potential issues
     ]
 
     # Platform-specific options
     if platform.system() == "Darwin":
-        cmd = [
-            *base_cmd,
-            "--macos-create-app-bundle",  # Create macOS app bundle
-            "--macos-app-name=Cotcher",
-            "--macos-app-version=1.0.0",
-            "--macos-signed-app-name=com.cotcher.app",
-            "--macos-app-console-mode=disable",  # Disable console on macOS
-            "--output-filename=cotcher",  # Ensure the app is named cotcher.app
-        ]
-    elif platform.system() == "Windows":
-        cmd = [
-            *base_cmd,
-            "--windows-console-mode=disable",  # Disable console window
-        ]
-    else:  # Linux
-        # Linux doesn't have a direct console disable option in Nuitka
-        # The console behavior is controlled by how the application is launched
+        cmd = [*base_cmd, "--osx-bundle-identifier=com.cotcher.app"]
+    else:
         cmd = base_cmd
 
-    # Add module includes for required packages
-    include_modules = [
-        "--include-package=PySide6.QtCore",
-        "--include-package=PySide6.QtGui",
-        "--include-package=PySide6.QtWidgets",
-        "--include-package=rapidfuzz",
-    ]
-    cmd.extend(include_modules)
-
-    # Exclude unnecessary modules to reduce size
-    exclude_modules = [
-        "--nofollow-import-to=tkinter",
-        "--nofollow-import-to=turtle",
-        "--nofollow-import-to=idlelib",
-        "--nofollow-import-to=test",
-        "--nofollow-import-to=unittest",
-        "--nofollow-import-to=urllib3",
-    ]
-    cmd.extend(exclude_modules)
-
-    print(f"Running command: {' '.join(cmd)}")
     result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
 
     if result.returncode != 0:
@@ -258,63 +284,13 @@ def build_executable():
 
     print("Build successful!")
 
-    # Analyze final size and provide optimization feedback
-    analyze_build_size()
+    # Clean unnecessary files to reduce size
+    clean_unnecessary_files()
 
-    # Compress executable with UPX if available
-    compress_with_upx()
+    # Analyze final size and provide optimization feedback
+    analyze_dist_size()
 
     return True
-
-
-def compress_with_upx():
-    """Compress executable with UPX if available."""
-    system = platform.system()
-
-    if system == "Darwin":
-        exe_path = "dist/cotcher.app/Contents/MacOS/cotcher"
-    elif system == "Windows":
-        exe_path = "cotcher.exe"
-    else:
-        exe_path = "cotcher"
-
-    if not Path(exe_path).exists():
-        print(f"Executable {exe_path} not found, skipping UPX compression")
-        return
-
-    try:
-        # Check if UPX is available
-        subprocess.run(
-            ["upx", "--version"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        print("UPX found, compressing executable...")
-
-        # Compress with UPX (skip macOS due to compatibility issues)
-        if system == "Darwin":
-            # macOS has compatibility issues with UPX compression, skip compression
-            print("Skipping UPX compression on macOS due to compatibility issues")
-            return
-        compress_result = subprocess.run(
-            ["upx", "--best", "--lzma", exe_path],
-            capture_output=True,
-            text=True,
-        )
-
-        if compress_result.returncode == 0:
-            print("UPX compression successful!")
-            # Show compression ratio
-            original_size = Path(exe_path).stat().st_size
-            print(f"Compressed executable size: {original_size / 1024 / 1024:.1f} MB")
-        else:
-            print("UPX compression failed:")
-            print(compress_result.stderr)
-
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        print("UPX not found, skipping compression")
-        print("Install UPX with: brew install upx")
 
 
 def create_package():
@@ -334,23 +310,13 @@ def create_windows_package():
     print("Creating Windows ZIP package...")
 
     # Check for Windows executable (with .exe extension)
-    exe_file = Path("cotcher.exe")
+    exe_file = Path("dist/cotcher.exe")
     if exe_file.exists():
-        # Create dist directory if it doesn't exist
-        Path("dist").mkdir(exist_ok=True)
-
-        # Move executable to dist directory
-        shutil.move(str(exe_file), "dist/cotcher.exe")
-
         # Create ZIP file containing the executable
         shutil.make_archive("cotcher-windows", "zip", "dist")
         print("Created: cotcher-windows.zip")
-    elif Path("main.dist/cotcher.exe").exists():
-        # Create ZIP file containing the executable
-        shutil.make_archive("cotcher-windows", "zip", "main.dist")
-        print("Created: cotcher-windows.zip")
     else:
-        print("Error: cotcher.exe does not exist")
+        print("Error: dist/cotcher.exe does not exist")
         return
 
 
@@ -359,33 +325,13 @@ def create_macos_package():
     print("Creating macOS DMG package...")
 
     # Check if .app package or regular executable exists
-    # Nuitka creates main.app by default, but we want cotcher.app
-    main_app = Path("main.app")
-    app_dir = Path("cotcher.app")
-    exe_file = Path("cotcher")
+    app_dir = Path("dist/cotcher.app")
 
-    if main_app.exists():
-        # Rename main.app to cotcher.app for consistency
-        if app_dir.exists():
-            shutil.rmtree(str(app_dir))
-        shutil.move(str(main_app), str(app_dir))
-        source_dir = app_dir
-    elif app_dir.exists():
-        source_dir = app_dir
-    elif exe_file.exists():
-        # Create dist directory and move executable
-        Path("dist").mkdir(exist_ok=True)
-        shutil.move(str(exe_file), "dist/cotcher")
-        source_dir = Path("dist")
-    else:
-        print("Error: main.app, cotcher.app or cotcher executable does not exist")
-        return
-
-    # Move .app to dist if it exists
     if app_dir.exists():
-        Path("dist").mkdir(exist_ok=True)
-        shutil.move(str(app_dir), "dist/cotcher.app")
-        source_dir = Path("dist/cotcher.app")
+        source_dir = app_dir
+    else:
+        print("Error: dist/cotcher.app or dist/cotcher does not exist")
+        return
 
     # Use hdiutil to create DMG
     dmg_name = "cotcher-macos.dmg"
@@ -414,58 +360,61 @@ def create_macos_package():
 
 
 def build_minimal_version():
-    """Build minimal version using only essential dependencies with Nuitka."""
-    print("\nBuilding minimal version with Nuitka...")
+    """Build minimal version using only essential dependencies."""
+    print("\nBuilding minimal version...")
 
-    # Build with minimal dependencies using Nuitka
+    # Create a temporary virtual environment
+    venv_path = Path(".venv")
+
+    # Create virtual environment
+    # subprocess.run(["uv", "venv"], check=True)
+    # subprocess.run(["uv", "add", "rapidfuzz", "pyqt6", "pyinstaller"], check=True)
+
+    # Get the Python executable in the virtual environment
+    if platform.system() == "Windows":
+        venv_python = venv_path / "Scripts" / "python.exe"
+    else:
+        venv_python = venv_path / "bin" / "python"
+
+    # Install minimal requirements
+
+    # Build with minimal dependencies
     cmd = [
-        "uv",
-        "run",
-        "python",
+        str(venv_python),
         "-m",
-        "nuitka",
+        "PyInstaller",
         "main.py",
-        "--output-filename=cotcher-minimal",
-        "--standalone",
+        "--name=cotcher-minimal",
+        "--windowed",
         "--onefile",
-        "--remove-output",
-        "--assume-yes-for-downloads",
-        "--python-flag=-O2",
-        "--lto=yes",
+        "--clean",
+        "--noconfirm",
         "--strip",
-        "--disable-console",
-        # Include only essential modules
-        "--include-package=PySide6.QtCore",
-        "--include-package=PySide6.QtGui",
-        "--include-package=PySide6.QtWidgets",
-        "--include-package=rapidfuzz",
-        # Aggressive exclusion of unnecessary modules
-        "--nofollow-import-to=tkinter",
-        "--nofollow-import-to=turtle",
-        "--nofollow-import-to=idlelib",
-        "--nofollow-import-to=test",
-        "--nofollow-import-to=unittest",
-        "--nofollow-import-to=urllib3",
+        "--optimize=2",
+        "--noupx",
     ]
 
     if platform.system() == "Darwin":
-        cmd.extend(
-            [
-                "--macos-create-app-bundle",
-                "--macos-app-name=Cotcher-Minimal",
-                "--macos-app-version=1.0.0",
-                "--macos-signed-app-name=com.cotcher.app.minimal",
-            ]
-        )
+        cmd.append("--osx-bundle-identifier=com.cotcher.app")
 
     result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
+
+    # Clean up virtual environment
+    # shutil.rmtree(venv_path)
 
     if result.returncode == 0:
         print("Minimal build successful!")
         # Analyze the minimal version
-        if os.path.exists("cotcher-minimal") or os.path.exists("cotcher-minimal.exe"):
+        if os.path.exists("dist/cotcher-minimal") or os.path.exists(
+            "dist/cotcher-minimal.exe"
+        ):
             print("\nAnalyzing minimal version size:")
-            analyze_build_size()
+            minimal_size = 0
+            for file_path in Path("dist").rglob("cotcher-minimal*"):
+                if file_path.is_file():
+                    minimal_size += file_path.stat().st_size
+
+            print(f"Minimal version size: {minimal_size / (1024 * 1024):.1f} MB")
             return True
     else:
         print("Minimal build failed:")
@@ -474,39 +423,16 @@ def build_minimal_version():
     return None
 
 
-def check_nuitka_installation():
-    """Check if Nuitka is installed and provide installation instructions if not."""
-    try:
-        result = subprocess.run(
-            ["uv", "run", "python", "-m", "nuitka", "--version"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
-        print(f"Nuitka version: {result.stdout.strip()}")
-        return True
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        print("Nuitka is not installed or not accessible.")
-        print("Please install Nuitka using one of these methods:")
-        print("  uv add nuitka")
-        print("  uv pip install -e .  # If using the project with pyproject.toml")
-        return False
-
-
 def main():
     """Main function."""
-    print("Cotcher Build Tool (Nuitka Edition)")
-    print("===================================")
-
-    # Check Nuitka installation
-    if not check_nuitka_installation():
-        sys.exit(1)
+    print("Cotcher Build Tool")
+    print("==================")
 
     # Clean old build files
     clean_build_files()
 
-    # Create Nuitka configuration file
-    create_nuitka_config()
+    # Create spec file
+    create_spec_file()
 
     # Build executable file
     if build_executable():

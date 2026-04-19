@@ -31,18 +31,22 @@ class TextMatcher:
     def __init__(
         self,
         text_a: str,
-        similarity_threshold: float = 0.8,
+        similarity_threshold: float = 0.6,
         time_threshold: float = 20.0,
     ):
         self.text_a = text_a
         self.similarity_threshold = similarity_threshold
         self.time_threshold = time_threshold
+        self.last_search_end_pos = 0  # 记录上次搜索的结束位置，用于继续搜索
 
-    def find_best_match(self, text_b: str) -> tuple[str, float, int, float]:
+    def find_best_match(
+        self, text_b: str, start_from_last_pos: bool = False
+    ) -> tuple[str, float, int, float]:
         """在文本A中搜索与文本B相似度最高的片段.
 
         Args:
             text_b: 待匹配的文本
+            start_from_last_pos: 是否从上次搜索结束位置开始，默认为False（从头开始）
 
         Returns:
             tuple: (最佳匹配片段, 相似度, 匹配位置, 搜索用时)
@@ -68,7 +72,10 @@ class TextMatcher:
         text_a_length = len(self.text_a)
         extra_length = 2
 
-        for window_start in range(text_a_length):
+        # 确定搜索起始位置
+        search_start_pos = self.last_search_end_pos if start_from_last_pos else 0
+
+        for window_start in range(search_start_pos, text_a_length):
             # 检查是否超时
             current_time = time.time()
             if current_time - start_time > self.time_threshold:
@@ -80,7 +87,9 @@ class TextMatcher:
             ):
                 window_end = window_start + window_length
                 current_window = self.text_a[
-                    window_start - extra_length : window_end + extra_length
+                    max(0, window_start - extra_length) : min(
+                        text_a_length, window_end + extra_length
+                    )
                 ]
 
                 # 计算相似度
@@ -95,6 +104,8 @@ class TextMatcher:
                 # 如果找到完全匹配，可以提前返回
                 if similarity >= 1.0:
                     search_time = time.time() - start_time
+                    # 更新下次搜索的起始位置为当前匹配位置的下一个位置
+                    self.last_search_end_pos = best_position + 1
                     return (best_match, best_similarity, best_position, search_time)
 
         search_time = time.time() - start_time
@@ -103,6 +114,8 @@ class TextMatcher:
         if best_similarity == 0.0:
             return ("无匹配文本", 0.0, -1, search_time)
 
+        # 更新下次搜索的起始位置为当前最佳匹配位置的下一个位置
+        self.last_search_end_pos = best_position + 1
         return (best_match, best_similarity, best_position, search_time)
 
 

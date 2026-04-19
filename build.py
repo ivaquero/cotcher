@@ -200,8 +200,8 @@ def build_executable():
         "main.py",
         "--output-filename=cotcher",
         "--standalone",  # Create standalone executable
-        "--remove-output",  # Clean build files after successful build
         "--enable-plugin=pyside6",
+        "--remove-output",  # Clean build files after successful build
         "--assume-yes-for-downloads",  # Auto-download dependencies
         "--python-flag=no_asserts",  # Python optimization: remove asserts
         "--lto=yes",  # Link-time optimization

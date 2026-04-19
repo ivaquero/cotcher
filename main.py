@@ -743,6 +743,9 @@ class MainWindow(QMainWindow):
         self.chunk_size_spinbox.setFixedWidth(60)
         params_layout.addWidget(build_spin_group("Chunk:", self.chunk_size_spinbox))
 
+        # 统一参数控件高度基准，保证同一行的水平中线对齐
+        param_control_height = self.similarity_spinbox.sizeHint().height()
+
         window_width_widget = QWidget()
         window_width_layout = QHBoxLayout(window_width_widget)
         window_width_layout.setContentsMargins(0, 0, 0, 0)
@@ -758,6 +761,7 @@ class MainWindow(QMainWindow):
             self.on_candidate_window_width_changed
         )
         self.candidate_window_width_slider.setFixedWidth(120)
+        self.candidate_window_width_slider.setFixedHeight(param_control_height)
         self.candidate_window_width_spinbox = self.candidate_window_width_slider
         window_width_layout.addWidget(self.candidate_window_width_slider)
 

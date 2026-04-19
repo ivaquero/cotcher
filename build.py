@@ -200,10 +200,12 @@ def build_executable():
         "main.py",
         "--output-filename=cotcher",
         "--standalone",  # Create standalone executable
-        "--enable-plugin=pyside6",
         "--remove-output",  # Clean build files after successful build
+        "--strip",  # remove debug symbols
+        "--enable-plugin=pyside6",
         "--assume-yes-for-downloads",  # Auto-download dependencies
         "--python-flag=no_asserts",  # Python optimization: remove asserts
+        "--python-flag=-O2",  # Python bytecode optimization
         "--lto=yes",  # Link-time optimization
     ]
 
@@ -344,6 +346,10 @@ def create_windows_package():
 
         # Create ZIP file containing the executable
         shutil.make_archive("cotcher-windows", "zip", "dist")
+        print("Created: cotcher-windows.zip")
+    elif Path("main.dist/cotcher.exe").exists():
+        # Create ZIP file containing the executable
+        shutil.make_archive("cotcher-windows", "zip", "main.dist")
         print("Created: cotcher-windows.zip")
     else:
         print("Error: cotcher.exe does not exist")

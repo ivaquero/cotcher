@@ -2,12 +2,23 @@
 """Cotcher 主程序 - 文本匹配工具."""
 
 import heapq
+import os
 import re
 import sys
 import time
 from dataclasses import dataclass
 
-from PySide6.QtCore import QPoint, QRect, QSettings, QSize, QThread, QTimer, Qt, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QPoint,
+    QRect,
+    QSettings,
+    QSize,
+    QTimer,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -584,44 +595,59 @@ class TextMatcher:
         )
 
 
-class ClipboardMonitor(QThread):
-    """剪切板监听线程."""
+class ClipboardMonitor(QObject):
+    """剪切板监听器（主线程定时轮询，避免跨线程访问 GUI 对象）."""
 
     text_detected = Signal(str)
 
-    def __init__(self, monitor_interval=500):
-        super().__init__()
+    def __init__(self, monitor_interval=500, parent=None):
+        super().__init__(parent)
         self.last_text = ""
-        self.monitoring = True
-        self.monitor_interval = monitor_interval  # 监听间隔（毫秒）
+        self.monitor_interval = max(50, int(monitor_interval))  # 监听间隔（毫秒）
+        self.copy_trigger_deadline = 0.0
+        self.timer = QTimer(self)
+        self.timer.setInterval(self.monitor_interval)
+        self.timer.timeout.connect(self.poll_clipboard)
 
-    def run(self):
-        """监听剪切板."""
-        while self.monitoring:
-            try:
-                # 获取剪切板文本
-                clipboard = QApplication.clipboard()
-                text = clipboard.text()
+    def start(self):
+        """开始监听."""
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            self.last_text = clipboard.text()
+        self.timer.start()
 
-                # 如果文本发生变化且不为空
-                if text and text != self.last_text:
-                    self.last_text = text
+    def poll_clipboard(self):
+        """轮询剪切板文本变化."""
+        try:
+            clipboard = QApplication.clipboard()
+            if clipboard is None:
+                return
+
+            text = clipboard.text()
+            now = time.monotonic()
+            if text != self.last_text:
+                self.last_text = text
+                if text and now <= self.copy_trigger_deadline:
                     self.text_detected.emit(text)
-
-                # 等待一段时间
-                self.msleep(self.monitor_interval)
-
-            except Exception as e:
-                print(f"剪切板监听错误: {e}")
-                self.msleep(1000)  # 出错时等待更长时间
+                    # 一次快捷键只消费一次剪切板更新
+                    self.copy_trigger_deadline = 0.0
+        except Exception as e:
+            print(f"剪切板监听错误: {e}")
 
     def stop(self):
         """停止监听."""
-        self.monitoring = False
+        self.timer.stop()
 
     def set_monitor_interval(self, interval):
         """设置监听间隔."""
-        self.monitor_interval = interval
+        self.monitor_interval = max(50, int(interval))
+        self.timer.setInterval(self.monitor_interval)
+
+    def arm_copy_trigger(self):
+        """为下一次剪切板变化开启授权窗口（由 Ctrl+C / Command+C 触发）."""
+        # 允许窗口至少 1 秒，避免轮询间隔较大时漏检
+        window_seconds = max(1.0, self.monitor_interval / 1000.0 + 0.2)
+        self.copy_trigger_deadline = time.monotonic() + window_seconds
 
 
 class MainWindow(QMainWindow):
@@ -634,14 +660,18 @@ class MainWindow(QMainWindow):
         self.time_threshold = 20.0
         self.chunk_size = 200
         self.candidate_window_width_percent = 100
-        self.monitor_frequency = 1_000  # 监听频率（毫秒）
 
         # 初始化设置
         self.settings = QSettings("Cotcher", "TextMatcher")
         self.last_directory = self.settings.value("last_directory", "")
+        self.match_debounce_timer = QTimer(self)
+        self.match_debounce_timer.setSingleShot(True)
+        self.match_debounce_timer.setInterval(500)
+        self.match_debounce_timer.timeout.connect(self.delayed_match)
 
         self.init_ui()
         self.setup_clipboard_monitor()
+        self.setup_copy_shortcut_listener()
 
     def init_ui(self):
         """初始化UI - 可拉伸布局."""
@@ -722,15 +752,6 @@ class MainWindow(QMainWindow):
         )
         self.candidate_window_width_spinbox.setFixedWidth(60)
         params_row_2.addWidget(self.candidate_window_width_spinbox)
-        params_row_2.addWidget(QLabel("监听间隔 (秒):"))
-        self.monitor_spinbox = QSpinBox()
-        self.monitor_spinbox.setRange(100, 5000)  # 100ms到5秒
-        self.monitor_spinbox.setValue(self.monitor_frequency)
-        self.monitor_spinbox.setSingleStep(100)  # 步长100ms
-        self.monitor_spinbox.valueChanged.connect(self.on_monitor_frequency_changed)
-        self.monitor_spinbox.setFixedWidth(60)
-        params_row_2.addWidget(self.monitor_spinbox)
-        params_row_2.addWidget(QLabel("ms"))
 
         # 添加保持最前复选框
         self.always_on_top_checkbox = QCheckBox("保持最前")
@@ -773,17 +794,21 @@ class MainWindow(QMainWindow):
         self.match_button.clicked.connect(self.manual_match)
         button_layout.addWidget(self.match_button)
 
-        self.auto_copy_checkbox = QCheckBox("自动复制")
-        self.auto_copy_checkbox.setChecked(False)
-        self.auto_copy_checkbox.stateChanged.connect(self.on_auto_copy_changed)
-        button_layout.addWidget(self.auto_copy_checkbox)
-
         button_layout.addStretch()
         main_layout.addLayout(button_layout)
 
         # 下半部分：结果显示
         result_label = QLabel("匹配结果:")
         main_layout.addWidget(result_label)
+
+        # 复制按钮（放在结果文本框上方）
+        copy_button_layout = QHBoxLayout()
+        copy_button_layout.addStretch()
+        self.copy_button = QPushButton("复制结果")
+        self.copy_button.clicked.connect(self.manual_copy_text_c)
+        self.copy_button.setVisible(True)
+        copy_button_layout.addWidget(self.copy_button)
+        main_layout.addLayout(copy_button_layout)
 
         self.result_text_edit = QTextEdit()
         self.result_text_edit.setReadOnly(True)
@@ -793,12 +818,6 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         main_layout.addWidget(self.result_text_edit, 1)  # 设置拉伸因子
-
-        # 复制按钮
-        self.copy_button = QPushButton("复制结果")
-        self.copy_button.clicked.connect(self.manual_copy_text_c)
-        self.copy_button.setVisible(True)
-        main_layout.addWidget(self.copy_button)
 
         # 状态栏 - 固定在最底部
         self.status_label = QLabel("状态: 等待输入...")
@@ -810,9 +829,27 @@ class MainWindow(QMainWindow):
 
     def setup_clipboard_monitor(self):
         """设置剪切板监听."""
-        self.clipboard_monitor = ClipboardMonitor()
+        self.clipboard_monitor = ClipboardMonitor(parent=self)
         self.clipboard_monitor.text_detected.connect(self.on_clipboard_text)
         self.clipboard_monitor.start()
+
+    def setup_copy_shortcut_listener(self):
+        """监听 Ctrl+C / Command+C，用于授权剪切板同步."""
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        """仅在 Ctrl+C / Command+C 时允许下一次剪切板文本同步到 text_b."""
+        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_C:
+            modifiers = event.modifiers()
+            has_copy_modifier = bool(
+                modifiers & Qt.KeyboardModifier.ControlModifier
+                or modifiers & Qt.KeyboardModifier.MetaModifier
+            )
+            if has_copy_modifier and hasattr(self, "clipboard_monitor"):
+                self.clipboard_monitor.arm_copy_trigger()
+        return super().eventFilter(watched, event)
 
     def on_text_a_changed(self):
         """文本A改变时的处理 - 现在通过文件加载."""
@@ -832,7 +869,7 @@ class MainWindow(QMainWindow):
         )
         if file_path:
             # 保存文件所在目录
-            file_dir = file_path[: file_path.rfind("/")]
+            file_dir = os.path.dirname(file_path)
             self.last_directory = file_dir
             self.settings.setValue("last_directory", file_dir)
 
@@ -861,8 +898,8 @@ class MainWindow(QMainWindow):
     def on_text_b_changed(self):
         """文本B改变时的处理."""
         self.update_text_b_length()
-        # 延迟匹配，避免频繁计算
-        QTimer.singleShot(500, self.delayed_match)
+        # 防抖匹配，避免短时间内排队大量 singleShot 回调
+        self.match_debounce_timer.start()
 
     def update_text_b_length(self):
         """更新text_b长度显示."""
@@ -883,12 +920,6 @@ class MainWindow(QMainWindow):
     def on_candidate_window_width_changed(self, value):
         self.candidate_window_width_percent = value
 
-    def on_monitor_frequency_changed(self, value):
-        """监听频率改变."""
-        self.monitor_frequency = value
-        if hasattr(self, "clipboard_monitor"):
-            self.clipboard_monitor.set_monitor_interval(value)
-
     def on_always_on_top_changed(self, state):
         """保持最前状态改变."""
         if state == 2:  # Qt.Checked
@@ -898,11 +929,6 @@ class MainWindow(QMainWindow):
                 self.windowFlags() & ~Qt.WindowType.WindowStaysOnTopHint
             )
         self.show()  # 重新显示窗口以应用更改
-
-    def on_auto_copy_changed(self, state):
-        """自动复制选项改变."""
-        # 根据自动复制状态显示/隐藏复制按钮
-        self.copy_button.setVisible(not self.auto_copy_checkbox.isChecked())
 
     def on_clipboard_text(self, text):
         """剪切板文本检测."""
@@ -953,8 +979,8 @@ class MainWindow(QMainWindow):
                 # 高亮相同部分
                 self.highlight_common_parts(text_b, best_match)
 
-                # 如果启用了自动复制，复制到剪切板
-                if self.auto_copy_checkbox.isChecked():
+                # text_c 不为空时自动复制
+                if best_match:
                     clipboard = QApplication.clipboard()
                     clipboard.setText(best_match)
                     self.status_label.setText(
@@ -1084,10 +1110,13 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event):
         """关闭事件."""
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+
         # 停止剪切板监听
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.stop()
-            self.clipboard_monitor.wait()
         event.accept()
 
 

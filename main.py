@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
+    QSlider,
     QSpinBox,
     QSplitter,
     QStyle,
@@ -742,19 +743,31 @@ class MainWindow(QMainWindow):
         self.chunk_size_spinbox.setFixedWidth(60)
         params_layout.addWidget(build_spin_group("Chunk:", self.chunk_size_spinbox))
 
-        self.candidate_window_width_spinbox = QSpinBox()
-        self.candidate_window_width_spinbox.setRange(50, 200)
-        self.candidate_window_width_spinbox.setValue(
-            self.candidate_window_width_percent
-        )
-        self.candidate_window_width_spinbox.setSingleStep(10)
-        self.candidate_window_width_spinbox.valueChanged.connect(
+        window_width_widget = QWidget()
+        window_width_layout = QHBoxLayout(window_width_widget)
+        window_width_layout.setContentsMargins(0, 0, 0, 0)
+        window_width_layout.setSpacing(4)
+        window_width_layout.addWidget(QLabel("Win%:"))
+
+        self.candidate_window_width_slider = QSlider(Qt.Orientation.Horizontal)
+        self.candidate_window_width_slider.setRange(50, 200)
+        self.candidate_window_width_slider.setSingleStep(10)
+        self.candidate_window_width_slider.setPageStep(10)
+        self.candidate_window_width_slider.setValue(self.candidate_window_width_percent)
+        self.candidate_window_width_slider.valueChanged.connect(
             self.on_candidate_window_width_changed
         )
-        self.candidate_window_width_spinbox.setFixedWidth(60)
-        params_layout.addWidget(
-            build_spin_group("Win%:", self.candidate_window_width_spinbox)
+        self.candidate_window_width_slider.setFixedWidth(120)
+        self.candidate_window_width_spinbox = self.candidate_window_width_slider
+        window_width_layout.addWidget(self.candidate_window_width_slider)
+
+        self.candidate_window_width_value_label = QLabel(
+            f"{self.candidate_window_width_percent}%"
         )
+        self.candidate_window_width_value_label.setFixedWidth(40)
+        window_width_layout.addWidget(self.candidate_window_width_value_label)
+
+        params_layout.addWidget(window_width_widget)
 
         self.always_on_top_checkbox = QCheckBox("保持最前")
         self.always_on_top_checkbox.setChecked(False)
@@ -922,6 +935,8 @@ class MainWindow(QMainWindow):
 
     def on_candidate_window_width_changed(self, value):
         self.candidate_window_width_percent = value
+        if hasattr(self, "candidate_window_width_value_label"):
+            self.candidate_window_width_value_label.setText(f"{value}%")
 
     def on_always_on_top_changed(self, state):
         """保持最前状态改变."""

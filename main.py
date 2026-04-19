@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
     QPushButton,
     QSizePolicy,
     QSpinBox,
+    QSplitter,
     QStyle,
     QTextEdit,
     QVBoxLayout,
@@ -674,10 +675,10 @@ class MainWindow(QMainWindow):
         self.setup_copy_shortcut_listener()
 
     def init_ui(self):
-        """初始化UI - 可拉伸布局."""
+        """初始化UI - 分区布局."""
         self.setWindowTitle("Cotcher - 文本匹配工具")
-        self.setGeometry(100, 100, 600, 700)  # 更合理的初始尺寸
-        self.setMinimumSize(200, 500)  # 降低可调整到的最小窗口宽度
+        self.setGeometry(100, 100, 720, 760)
+        self.setMinimumSize(420, 560)
 
         # 创建中央部件
         central_widget = QWidget()
@@ -685,62 +686,62 @@ class MainWindow(QMainWindow):
 
         # 创建主布局
         main_layout = QVBoxLayout(central_widget)
-        main_layout.setContentsMargins(5, 5, 5, 5)  # 减小边距
+        main_layout.setContentsMargins(8, 8, 8, 8)
+        main_layout.setSpacing(8)
 
-        # 顶部工具栏
-        toolbar = QHBoxLayout()
-        toolbar.setSpacing(5)  # 减小间距
-
-        # 文件选择
+        # 顶部区域：文件选择
+        file_layout = QHBoxLayout()
+        file_layout.setSpacing(6)
         self.file_path_label = QLabel("参考文本: 未选择文件")
-        # 允许标签被压缩，避免长文本把窗口最小宽度撑大
         self.file_path_label.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
-        toolbar.addWidget(self.file_path_label)
+        file_layout.addWidget(self.file_path_label, 1)
 
         self.select_file_btn = QPushButton("选择参考文件")
         self.select_file_btn.clicked.connect(self.select_file)
-        toolbar.addWidget(self.select_file_btn)
+        file_layout.addWidget(self.select_file_btn)
+        main_layout.addLayout(file_layout)
 
-        toolbar.addStretch()
+        # 参数区域：使用流式布局，在窄窗口自动换行
+        params_widget = QWidget()
+        params_layout = FlowLayout(params_widget, margin=0, hspacing=8, vspacing=6)
 
-        # 参数设置 - 更紧凑的布局
-        params_layout = QVBoxLayout()
-        params_layout.setContentsMargins(0, 0, 0, 0)
-        params_layout.setSpacing(2)  # 极小间距
-        params_row_1 = QHBoxLayout()
-        params_row_1.setSpacing(2)
-        params_row_2 = QHBoxLayout()
-        params_row_2.setSpacing(2)
+        def build_spin_group(label_text, spinbox, suffix_text=""):
+            group = QWidget()
+            group_layout = QHBoxLayout(group)
+            group_layout.setContentsMargins(0, 0, 0, 0)
+            group_layout.setSpacing(4)
+            group_layout.addWidget(QLabel(label_text))
+            group_layout.addWidget(spinbox)
+            if suffix_text:
+                group_layout.addWidget(QLabel(suffix_text))
+            return group
 
-        params_row_1.addWidget(QLabel("相似度:"))
         self.similarity_spinbox = QSpinBox()
         self.similarity_spinbox.setRange(1, 100)
         self.similarity_spinbox.setValue(int(self.similarity_threshold * 100))
         self.similarity_spinbox.valueChanged.connect(self.on_similarity_changed)
         self.similarity_spinbox.setFixedWidth(50)
-        params_row_1.addWidget(self.similarity_spinbox)
+        params_layout.addWidget(
+            build_spin_group("相似度:", self.similarity_spinbox, suffix_text="%")
+        )
 
-        params_row_1.addWidget(QLabel("%"))
-
-        params_row_1.addWidget(QLabel("超时:"))
         self.time_spinbox = QSpinBox()
         self.time_spinbox.setRange(1, 60)
         self.time_spinbox.setValue(int(self.time_threshold))
         self.time_spinbox.valueChanged.connect(self.on_time_changed)
         self.time_spinbox.setFixedWidth(50)
-        params_row_1.addWidget(self.time_spinbox)
+        params_layout.addWidget(build_spin_group("超时:", self.time_spinbox))
 
-        params_row_1.addWidget(QLabel("Chunk:"))
         self.chunk_size_spinbox = QSpinBox()
         self.chunk_size_spinbox.setRange(50, 2000)
         self.chunk_size_spinbox.setValue(self.chunk_size)
         self.chunk_size_spinbox.setSingleStep(50)
         self.chunk_size_spinbox.valueChanged.connect(self.on_chunk_size_changed)
         self.chunk_size_spinbox.setFixedWidth(60)
-        params_row_1.addWidget(self.chunk_size_spinbox)
-        params_row_2.addWidget(QLabel("Win%:"))
+        params_layout.addWidget(build_spin_group("Chunk:", self.chunk_size_spinbox))
+
         self.candidate_window_width_spinbox = QSpinBox()
         self.candidate_window_width_spinbox.setRange(50, 200)
         self.candidate_window_width_spinbox.setValue(
@@ -751,77 +752,79 @@ class MainWindow(QMainWindow):
             self.on_candidate_window_width_changed
         )
         self.candidate_window_width_spinbox.setFixedWidth(60)
-        params_row_2.addWidget(self.candidate_window_width_spinbox)
+        params_layout.addWidget(
+            build_spin_group("Win%:", self.candidate_window_width_spinbox)
+        )
 
-        # 添加保持最前复选框
         self.always_on_top_checkbox = QCheckBox("保持最前")
         self.always_on_top_checkbox.setChecked(False)
         self.always_on_top_checkbox.stateChanged.connect(self.on_always_on_top_changed)
-        params_row_2.addWidget(self.always_on_top_checkbox)
+        params_layout.addWidget(self.always_on_top_checkbox)
+        main_layout.addWidget(params_widget)
 
-        params_row_1.addStretch()
-        params_row_2.addStretch()
-        params_layout.addLayout(params_row_1)
-        params_layout.addLayout(params_row_2)
+        # 中部区域：可拖拽分割，上方输入，下方结果
+        content_splitter = QSplitter(Qt.Orientation.Vertical)
+        content_splitter.setChildrenCollapsible(False)
 
-        toolbar.addLayout(params_layout)
-        main_layout.addLayout(toolbar)
-
-        # 创建可拉伸的内容区域
         # 上半部分：文本B输入
+        input_widget = QWidget()
+        input_layout = QVBoxLayout(input_widget)
+        input_layout.setContentsMargins(0, 0, 0, 0)
+        input_layout.setSpacing(6)
+
         text_b_header_layout = QHBoxLayout()
         text_b_label = QLabel("待匹配文本:")
         self.text_b_length_label = QLabel("长度: 0")
         text_b_header_layout.addWidget(text_b_label)
         text_b_header_layout.addStretch()
         text_b_header_layout.addWidget(self.text_b_length_label)
-        main_layout.addLayout(text_b_header_layout)
+        input_layout.addLayout(text_b_header_layout)
 
         self.text_b_edit = QTextEdit()
         self.text_b_edit.setPlaceholderText("输入或粘贴待匹配的文本...")
         self.text_b_edit.textChanged.connect(self.on_text_b_changed)
-        # 设置尺寸策略为可拉伸
         self.text_b_edit.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
-        main_layout.addWidget(self.text_b_edit, 1)  # 设置拉伸因子
+        input_layout.addWidget(self.text_b_edit, 1)
 
-        # 控制按钮 - 更紧凑
-        button_layout = QHBoxLayout()
-        button_layout.setSpacing(5)
-
+        input_action_layout = QHBoxLayout()
+        input_action_layout.addStretch()
         self.match_button = QPushButton("手动匹配")
         self.match_button.clicked.connect(self.manual_match)
-        button_layout.addWidget(self.match_button)
-
-        button_layout.addStretch()
-        main_layout.addLayout(button_layout)
+        input_action_layout.addWidget(self.match_button)
+        input_layout.addLayout(input_action_layout)
+        content_splitter.addWidget(input_widget)
 
         # 下半部分：结果显示
-        result_label = QLabel("匹配结果:")
-        main_layout.addWidget(result_label)
+        result_widget = QWidget()
+        result_layout = QVBoxLayout(result_widget)
+        result_layout.setContentsMargins(0, 0, 0, 0)
+        result_layout.setSpacing(6)
 
-        # 复制按钮（放在结果文本框上方）
-        copy_button_layout = QHBoxLayout()
-        copy_button_layout.addStretch()
+        result_header_layout = QHBoxLayout()
+        result_header_layout.addWidget(QLabel("匹配结果:"))
+        result_header_layout.addStretch()
         self.copy_button = QPushButton("复制结果")
         self.copy_button.clicked.connect(self.manual_copy_text_c)
-        self.copy_button.setVisible(True)
-        copy_button_layout.addWidget(self.copy_button)
-        main_layout.addLayout(copy_button_layout)
+        result_header_layout.addWidget(self.copy_button)
+        result_layout.addLayout(result_header_layout)
 
         self.result_text_edit = QTextEdit()
         self.result_text_edit.setReadOnly(True)
         self.result_text_edit.setPlaceholderText("匹配结果将在这里显示...")
-        # 设置尺寸策略为可拉伸
         self.result_text_edit.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
-        main_layout.addWidget(self.result_text_edit, 1)  # 设置拉伸因子
+        result_layout.addWidget(self.result_text_edit, 1)
+        content_splitter.addWidget(result_widget)
 
-        # 状态栏 - 固定在最底部
+        content_splitter.setStretchFactor(0, 1)
+        content_splitter.setStretchFactor(1, 1)
+        main_layout.addWidget(content_splitter, 1)
+
+        # 底部状态栏
         self.status_label = QLabel("状态: 等待输入...")
-        # 状态文本较长时不强制撑大窗口宽度
         self.status_label.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )

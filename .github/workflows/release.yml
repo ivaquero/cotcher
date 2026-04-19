@@ -82,10 +82,6 @@ jobs:
         run: |
           uv sync --all-extras
 
-      - name: Install UPX
-        run: |
-          choco install upx
-
       - name: Build executable
         run: uv run python build.py
 

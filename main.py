@@ -5,7 +5,7 @@ import re
 import sys
 import time
 
-from PySide6.QtCore import QSettings, QThread, QTimer, Signal
+from PySide6.QtCore import QSettings, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
@@ -124,10 +124,11 @@ class ClipboardMonitor(QThread):
 
     text_detected = Signal(str)
 
-    def __init__(self):
+    def __init__(self, monitor_interval=500):
         super().__init__()
         self.last_text = ""
         self.monitoring = True
+        self.monitor_interval = monitor_interval  # 监控间隔（毫秒）
 
     def run(self):
         """监控剪切板."""
@@ -143,7 +144,7 @@ class ClipboardMonitor(QThread):
                     self.text_detected.emit(text)
 
                 # 等待一段时间
-                self.msleep(500)  # 500ms
+                self.msleep(self.monitor_interval)
 
             except Exception as e:
                 print(f"剪切板监控错误: {e}")
@@ -153,6 +154,10 @@ class ClipboardMonitor(QThread):
         """停止监控."""
         self.monitoring = False
 
+    def set_monitor_interval(self, interval):
+        """设置监控间隔."""
+        self.monitor_interval = interval
+
 
 class MainWindow(QMainWindow):
     """主窗口."""
@@ -160,8 +165,9 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.text_a_content = ""
-        self.similarity_threshold = 0.6
+        self.similarity_threshold = 0.8
         self.time_threshold = 20.0
+        self.monitor_frequency = 1_000  # 监控频率（毫秒）
 
         # 初始化设置
         self.settings = QSettings("Cotcher", "TextMatcher")
@@ -219,6 +225,22 @@ class MainWindow(QMainWindow):
         self.time_spinbox.setFixedWidth(50)
         params_layout.addWidget(self.time_spinbox)
         params_layout.addWidget(QLabel("秒"))
+
+        params_layout.addWidget(QLabel("监控:"))
+        self.monitor_spinbox = QSpinBox()
+        self.monitor_spinbox.setRange(100, 5000)  # 100ms到5秒
+        self.monitor_spinbox.setValue(self.monitor_frequency)
+        self.monitor_spinbox.setSingleStep(100)  # 步长100ms
+        self.monitor_spinbox.valueChanged.connect(self.on_monitor_frequency_changed)
+        self.monitor_spinbox.setFixedWidth(60)
+        params_layout.addWidget(self.monitor_spinbox)
+        params_layout.addWidget(QLabel("ms"))
+
+        # 添加保持最前复选框
+        self.always_on_top_checkbox = QCheckBox("保持最前")
+        self.always_on_top_checkbox.setChecked(False)
+        self.always_on_top_checkbox.stateChanged.connect(self.on_always_on_top_changed)
+        params_layout.addWidget(self.always_on_top_checkbox)
 
         toolbar.addLayout(params_layout)
         main_layout.addLayout(toolbar)
@@ -338,6 +360,22 @@ class MainWindow(QMainWindow):
     def on_time_changed(self, value):
         """时间阈值改变."""
         self.time_threshold = value
+
+    def on_monitor_frequency_changed(self, value):
+        """监控频率改变."""
+        self.monitor_frequency = value
+        if hasattr(self, "clipboard_monitor"):
+            self.clipboard_monitor.set_monitor_interval(value)
+
+    def on_always_on_top_changed(self, state):
+        """保持最前状态改变."""
+        if state == 2:  # Qt.Checked
+            self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+        else:
+            self.setWindowFlags(
+                self.windowFlags() & ~Qt.WindowType.WindowStaysOnTopHint
+            )
+        self.show()  # 重新显示窗口以应用更改
 
     def on_auto_copy_changed(self, state):
         """自动复制选项改变."""

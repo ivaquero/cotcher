@@ -46,4 +46,4 @@ jobs:
           uv sync --all-extras
 
       - name: Test build
-        run: uv run python build.py
+        run: uv run python build2.py

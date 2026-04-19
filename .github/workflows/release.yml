@@ -87,7 +87,7 @@ jobs:
           choco install upx
 
       - name: Build executable
-        run: uv run python build.py
+        run: uv run python build2.py
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v3
@@ -120,7 +120,7 @@ jobs:
           uv sync --all-extras
 
       - name: Build executable
-        run: uv run python build.py
+        run: uv run python build2.py
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v3

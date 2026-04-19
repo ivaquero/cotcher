@@ -5,9 +5,9 @@ import re
 import sys
 import time
 
-from PyQt6.QtCore import QSettings, QThread, QTimer, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
-from PyQt6.QtWidgets import (
+from PySide6.QtCore import QSettings, QThread, QTimer, Signal
+from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
+from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
     QFileDialog,
@@ -109,7 +109,7 @@ class TextMatcher:
 class ClipboardMonitor(QThread):
     """剪切板监控线程."""
 
-    text_detected = pyqtSignal(str)
+    text_detected = Signal(str)
 
     def __init__(self):
         super().__init__()

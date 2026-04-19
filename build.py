@@ -192,13 +192,15 @@ def build_executable():
 
     # Base Nuitka command with optimization flags
     base_cmd = [
-        sys.executable,
+        "uv",
+        "run",
+        "python",
         "-m",
         "nuitka",
         "main.py",
         "--output-filename=cotcher",
         "--standalone",  # Create standalone executable
-        "--onefile",  # Single file output
+        "--enable-plugin=pyside6",
         "--remove-output",  # Clean build files after successful build
         "--assume-yes-for-downloads",  # Auto-download dependencies
         "--python-flag=no_asserts",  # Python optimization: remove asserts
@@ -214,6 +216,7 @@ def build_executable():
             "--macos-app-version=1.0.0",
             "--macos-signed-app-name=com.cotcher.app",
             "--macos-app-console-mode=disable",  # Disable console on macOS
+            "--output-filename=cotcher",  # Ensure the app is named cotcher.app
         ]
     elif platform.system() == "Windows":
         cmd = [
@@ -227,9 +230,9 @@ def build_executable():
 
     # Add module includes for required packages
     include_modules = [
-        "--include-package=PyQt6.QtCore",
-        "--include-package=PyQt6.QtGui",
-        "--include-package=PyQt6.QtWidgets",
+        "--include-package=PySide6.QtCore",
+        "--include-package=PySide6.QtGui",
+        "--include-package=PySide6.QtWidgets",
         "--include-package=rapidfuzz",
     ]
     cmd.extend(include_modules)
@@ -241,21 +244,7 @@ def build_executable():
         "--nofollow-import-to=idlelib",
         "--nofollow-import-to=test",
         "--nofollow-import-to=unittest",
-        "--nofollow-import-to=pytest",
-        "--nofollow-import-to=numpy",
-        "--nofollow-import-to=scipy",
-        "--nofollow-import-to=pandas",
-        "--nofollow-import-to=matplotlib",
-        "--nofollow-import-to=sklearn",
-        "--nofollow-import-to=tensorflow",
-        "--nofollow-import-to=torch",
-        "--nofollow-import-to=django",
-        "--nofollow-import-to=flask",
-        "--nofollow-import-to=requests",
         "--nofollow-import-to=urllib3",
-        "--nofollow-import-to=sqlalchemy",
-        "--nofollow-import-to=pymongo",
-        "--nofollow-import-to=redis",
     ]
     cmd.extend(exclude_modules)
 
@@ -272,7 +261,60 @@ def build_executable():
     # Analyze final size and provide optimization feedback
     analyze_build_size()
 
+    # Compress executable with UPX if available
+    compress_with_upx()
+
     return True
+
+
+def compress_with_upx():
+    """Compress executable with UPX if available."""
+    system = platform.system()
+
+    if system == "Darwin":
+        exe_path = "main.app/Contents/MacOS/cotcher"
+    elif system == "Windows":
+        exe_path = "cotcher.exe"
+    else:
+        exe_path = "cotcher"
+
+    if not Path(exe_path).exists():
+        print(f"Executable {exe_path} not found, skipping UPX compression")
+        return
+
+    try:
+        # Check if UPX is available
+        subprocess.run(
+            ["upx", "--version"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        print("UPX found, compressing executable...")
+
+        # Compress with UPX (skip macOS due to compatibility issues)
+        if system == "Darwin":
+            # macOS has compatibility issues with UPX compression, skip compression
+            print("Skipping UPX compression on macOS due to compatibility issues")
+            return
+        compress_result = subprocess.run(
+            ["upx", "--best", "--lzma", exe_path],
+            capture_output=True,
+            text=True,
+        )
+
+        if compress_result.returncode == 0:
+            print("UPX compression successful!")
+            # Show compression ratio
+            original_size = Path(exe_path).stat().st_size
+            print(f"Compressed executable size: {original_size / 1024 / 1024:.1f} MB")
+        else:
+            print("UPX compression failed:")
+            print(compress_result.stderr)
+
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        print("UPX not found, skipping compression")
+        print("Install UPX with: brew install upx")
 
 
 def create_package():
@@ -313,10 +355,18 @@ def create_macos_package():
     print("Creating macOS DMG package...")
 
     # Check if .app package or regular executable exists
+    # Nuitka creates main.app by default, but we want cotcher.app
+    main_app = Path("main.app")
     app_dir = Path("cotcher.app")
     exe_file = Path("cotcher")
 
-    if app_dir.exists():
+    if main_app.exists():
+        # Rename main.app to cotcher.app for consistency
+        if app_dir.exists():
+            shutil.rmtree(str(app_dir))
+        shutil.move(str(main_app), str(app_dir))
+        source_dir = app_dir
+    elif app_dir.exists():
         source_dir = app_dir
     elif exe_file.exists():
         # Create dist directory and move executable
@@ -324,7 +374,7 @@ def create_macos_package():
         shutil.move(str(exe_file), "dist/cotcher")
         source_dir = Path("dist")
     else:
-        print("Error: cotcher.app or cotcher executable does not exist")
+        print("Error: main.app, cotcher.app or cotcher executable does not exist")
         return
 
     # Move .app to dist if it exists
@@ -363,18 +413,11 @@ def build_minimal_version():
     """Build minimal version using only essential dependencies with Nuitka."""
     print("\nBuilding minimal version with Nuitka...")
 
-    # Create a temporary virtual environment
-    venv_path = Path(".venv")
-
-    # Get the Python executable in the virtual environment
-    if platform.system() == "Windows":
-        venv_python = venv_path / "Scripts" / "python.exe"
-    else:
-        venv_python = venv_path / "bin" / "python"
-
     # Build with minimal dependencies using Nuitka
     cmd = [
-        str(venv_python),
+        "uv",
+        "run",
+        "python",
         "-m",
         "nuitka",
         "main.py",
@@ -388,9 +431,9 @@ def build_minimal_version():
         "--strip",
         "--disable-console",
         # Include only essential modules
-        "--include-package=PyQt6.QtCore",
-        "--include-package=PyQt6.QtGui",
-        "--include-package=PyQt6.QtWidgets",
+        "--include-package=PySide6.QtCore",
+        "--include-package=PySide6.QtGui",
+        "--include-package=PySide6.QtWidgets",
         "--include-package=rapidfuzz",
         # Aggressive exclusion of unnecessary modules
         "--nofollow-import-to=tkinter",
@@ -398,21 +441,7 @@ def build_minimal_version():
         "--nofollow-import-to=idlelib",
         "--nofollow-import-to=test",
         "--nofollow-import-to=unittest",
-        "--nofollow-import-to=pytest",
-        "--nofollow-import-to=numpy",
-        "--nofollow-import-to=scipy",
-        "--nofollow-import-to=pandas",
-        "--nofollow-import-to=matplotlib",
-        "--nofollow-import-to=sklearn",
-        "--nofollow-import-to=tensorflow",
-        "--nofollow-import-to=torch",
-        "--nofollow-import-to=django",
-        "--nofollow-import-to=flask",
-        "--nofollow-import-to=requests",
         "--nofollow-import-to=urllib3",
-        "--nofollow-import-to=sqlalchemy",
-        "--nofollow-import-to=pymongo",
-        "--nofollow-import-to=redis",
     ]
 
     if platform.system() == "Darwin":
@@ -445,7 +474,7 @@ def check_nuitka_installation():
     """Check if Nuitka is installed and provide installation instructions if not."""
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "nuitka", "--version"],
+            ["uv", "run", "python", "-m", "nuitka", "--version"],
             capture_output=True,
             text=True,
             check=True,

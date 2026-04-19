@@ -6,7 +6,7 @@ readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
   "nuitka>=4.0.1",
-  "pyqt6>=6.6.0",
+  "pyside6>=6.6.0",
   "rapidfuzz>=3.5.0",
   "ruff>=0.15.11",
 ]

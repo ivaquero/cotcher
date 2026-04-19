@@ -33,7 +33,7 @@ Cotcher（Copy-and-Matcher）是一个文本匹配自动化程序，用于匹配
   - 显示搜索匹配用时，单位秒
   - 实时显示系统剪切板文本
 - 打包发布
-  - 使用 Nuikta 打包
+  - 使用 Nuitka 打包
   - Windows：生成.zip
   - MacOS：生成.dmg
   - Linux：生成.tar.gz 包
@@ -63,27 +63,33 @@ python main.py
 
 ### 打包发布
 
-#### Windows
+#### 使用 Nuitka 打包
 
 ```bash
 # 安装打包工具
-uv pip install pyinstaller
+uv add nuitka
 
-# 打包为单个可执行文件
-pyinstaller --onefile --windowed main.py
+# 运行打包脚本
+python build.py
 ```
 
-#### MacOS
+打包脚本会自动：
+
+- 创建优化的独立可执行文件
+- 生成平台特定的安装包（Windows: .zip, macOS: .dmg, Linux: .tar.gz）
+- 应用各种优化（链接时优化、移除调试符号等）
+
+#### 打包选项
 
 ```bash
-# 安装打包工具
-uv pip install pyinstaller
+# 查看帮助
+python build.py --help
 
-# 打包为应用
-pyinstaller --onefile --windowed main.py
+# 构建最小版本（用于测试）
+python build.py --minimal
 
-# 或者创建 .app 包
-pyinstaller --onefile --windowed --osx-bundle-identifier com.cotcher.app main.py
+# 仅构建可执行文件（不创建安装包）
+python build.py --no-package
 ```
 
 ## 使用说明

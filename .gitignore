@@ -39,6 +39,7 @@ main_dist/
 *.log
 *.lock
 *.txt
+!requirements.txt
 
 # 发布文件
 *.dmg

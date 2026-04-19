@@ -31,8 +31,8 @@ class TextMatcher:
     def __init__(
         self,
         text_a: str,
-        similarity_threshold: float = 0.6,
-        time_threshold: float = 20.0,
+        similarity_threshold: float,
+        time_threshold: float,
     ):
         self.text_a = text_a
         self.similarity_threshold = similarity_threshold
@@ -160,7 +160,7 @@ class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
         self.text_a_content = ""
-        self.similarity_threshold = 0.8
+        self.similarity_threshold = 0.6
         self.time_threshold = 20.0
 
         # 初始化设置

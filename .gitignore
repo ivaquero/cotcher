@@ -46,6 +46,3 @@ main_dist/
 *.exe
 *.zip
 *.tar.gz
-cotcher-windows.zip
-cotcher-macos.dmg
-cotcher-linux.tar.gz

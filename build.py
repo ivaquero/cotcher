@@ -8,6 +8,13 @@ import subprocess
 import sys
 from pathlib import Path
 
+EXCLUDED_QT_MODULES = [
+    "PySide6.QtDBus",
+    "PySide6.QtNetwork",
+    "PySide6.QtSvg",
+]
+UNWANTED_QT_RUNTIME_TOKENS = ("qtdbus", "qtnetwork", "qtsvg")
+
 
 def clean_build_files():
     """Clean build files."""
@@ -100,9 +107,6 @@ def clean_unnecessary_files():
     patterns_to_remove = [
         "*.pyc",
         "*.pyo",
-        "*.pyd",  # Python bytecode
-        "*.so",
-        "*.dylib",  # Shared libraries (keep only essential ones)
         "__pycache__",
         "*.egg-info",  # Python cache and metadata
         "*.dist-info",
@@ -172,15 +176,17 @@ EXCLUDED_MODULES = [
     # 测试框架
     'pytest', 'unittest', 'test', 'testing',
     # Qt未使用的模块
-    'PyQt6.QtWebEngine', 'PyQt6.QtWebKit', 'PyQt6.QtMultimedia', 'PyQt6.QtNetwork',
-    'PyQt6.QtOpenGL', 'PyQt6.QtSql', 'PyQt6.QtTest', 'PyQt6.QtXml',
+    'PySide6.QtDBus', 'PySide6.QtNetwork', 'PySide6.QtSvg',
+    'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets',
+    'PySide6.QtMultimedia', 'PySide6.QtOpenGL', 'PySide6.QtSql',
+    'PySide6.QtTest', 'PySide6.QtXml',
 ]
 
-# PyQt6 minimal imports - 基于实际分析结果
-PYQT6_MODULES = [
-    'PyQt6.QtCore',
-    'PyQt6.QtGui',
-    'PyQt6.QtWidgets',
+# PySide6 minimal imports - 基于实际分析结果
+PYSIDE6_MODULES = [
+    'PySide6.QtCore',
+    'PySide6.QtGui',
+    'PySide6.QtWidgets',
 ]
 
 a = Analysis(
@@ -188,7 +194,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[],
-    hiddenimports=PYQT6_MODULES + ['rapidfuzz'],
+    hiddenimports=PYSIDE6_MODULES + ['rapidfuzz'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -261,19 +267,24 @@ def build_executable():
         "main.py",
         "--name=cotcher",
         "--windowed",
-        "--onefile",
         "--clean",
         "--noconfirm",
         "--strip",  # Strip debug symbols
         "--optimize=2",  # Python bytecode optimization
         "--noupx",  # Disable UPX for now to avoid potential issues
+        *[f"--exclude-module={module_name}" for module_name in EXCLUDED_QT_MODULES],
     ]
 
     # Platform-specific options
-    if platform.system() == "Darwin":
-        cmd = [*base_cmd, "--osx-bundle-identifier=com.cotcher.app"]
+    current_system = platform.system()
+    if current_system == "Windows":
+        # Use onedir on Windows so runtime DLLs ship alongside cotcher.exe.
+        cmd = [*base_cmd, "--onedir"]
+    elif current_system == "Darwin":
+        # Keep .app bundle output for DMG packaging.
+        cmd = [*base_cmd, "--onedir", "--osx-bundle-identifier=com.cotcher.app"]
     else:
-        cmd = base_cmd
+        cmd = [*base_cmd, "--onedir"]
 
     result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
 
@@ -309,28 +320,40 @@ def create_windows_package():
     """Create Windows ZIP package."""
     print("Creating Windows ZIP package...")
 
-    # Check for Windows executable (with .exe extension)
-    exe_file = Path("dist/cotcher.exe")
-    if exe_file.exists():
-        # Create ZIP file containing the executable
-        shutil.make_archive("cotcher-windows", "zip", "dist")
-        print("Created: cotcher-windows.zip")
-    else:
-        print("Error: dist/cotcher.exe does not exist")
+    # Prefer onedir output: dist/cotcher/cotcher.exe
+    onedir_exe = Path("dist/cotcher/cotcher.exe")
+    onefile_exe = Path("dist/cotcher.exe")
+
+    if onedir_exe.exists():
+        shutil.make_archive(
+            "cotcher-windows",
+            "zip",
+            root_dir="dist",
+            base_dir="cotcher",
+        )
+        print("Created: cotcher-windows.zip (onedir, includes DLLs)")
         return
+
+    # Backward-compatible fallback for onefile output
+    if onefile_exe.exists():
+        shutil.make_archive("cotcher-windows", "zip", "dist", "cotcher.exe")
+        print("Created: cotcher-windows.zip (onefile)")
+        return
+
+    print("Error: dist/cotcher/cotcher.exe or dist/cotcher.exe does not exist")
 
 
 def create_macos_package():
     """Create macOS DMG package."""
     print("Creating macOS DMG package...")
 
-    # Check if .app package or regular executable exists
+    # Check if .app package exists
     app_dir = Path("dist/cotcher.app")
 
     if app_dir.exists():
         source_dir = app_dir
     else:
-        print("Error: dist/cotcher.app or dist/cotcher does not exist")
+        print("Error: dist/cotcher.app does not exist")
         return
 
     # Use hdiutil to create DMG

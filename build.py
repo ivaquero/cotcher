@@ -205,7 +205,6 @@ def build_executable():
         "--enable-plugin=pyside6",
         "--assume-yes-for-downloads",  # Auto-download dependencies
         "--python-flag=no_asserts",  # Python optimization: remove asserts
-        "--python-flag=-O2",  # Python bytecode optimization
         "--lto=yes",  # Link-time optimization
     ]
 

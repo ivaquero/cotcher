@@ -272,7 +272,7 @@ def compress_with_upx():
     system = platform.system()
 
     if system == "Darwin":
-        exe_path = "main.app/Contents/MacOS/cotcher"
+        exe_path = "dist/cotcher.app/Contents/MacOS/cotcher"
     elif system == "Windows":
         exe_path = "cotcher.exe"
     else:

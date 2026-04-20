@@ -599,11 +599,11 @@ class TextMatcher:
         coarse_candidates = int(self.last_match_debug["coarse_candidates"])
         evaluated_windows = int(self.last_match_debug["evaluated_windows"])
 
-        chunk_part = f"，分段: {chunk_count}" if chunk_count > 1 else ""
+        chunk_part = f", chunks: {chunk_count}" if chunk_count > 1 else ""
         return (
-            f"开窗前长度: {before_min}~{before_max}，"
-            f"开窗后长度: {after_min}~{after_max}{chunk_part}，"
-            f"粗筛候选: {coarse_candidates}，精筛窗口: {evaluated_windows}"
+            f"Window length before expansion: {before_min}~{before_max}, "
+            f"after expansion: {after_min}~{after_max}{chunk_part}, "
+            f"coarse candidates: {coarse_candidates}, refined windows: {evaluated_windows}"
         )
 
     def _find_best_match_single(
@@ -914,7 +914,7 @@ class ClipboardMonitor(QObject):
 
             self.text_detected.emit(text)
         except Exception as e:
-            print(f"剪切板监听错误: {e}")
+            print(f"Clipboard monitor error: {e}")
 
     def _is_suppressed_text(self, text: str) -> bool:
         """Ignore clipboard content that was copied by this app itself."""
@@ -986,7 +986,7 @@ class MainWindow(QMainWindow):
 
     def init_ui(self):
         """初始化UI - 分区布局."""
-        self.setWindowTitle("Cotcher - 文本匹配工具")
+        self.setWindowTitle("Cotcher - Text Matcher")
         self.setGeometry(100, 100, 720, 760)
         self.setMinimumSize(420, 560)
 
@@ -1002,13 +1002,13 @@ class MainWindow(QMainWindow):
         # 顶部区域：文件选择
         file_layout = QHBoxLayout()
         file_layout.setSpacing(6)
-        self.file_path_label = QLabel("参考文本: 未选择文件")
+        self.file_path_label = QLabel("Reference Text: No file selected")
         self.file_path_label.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
         file_layout.addWidget(self.file_path_label, 1)
 
-        self.select_file_btn = QPushButton("选择参考文件")
+        self.select_file_btn = QPushButton("Select Reference File")
         self.select_file_btn.clicked.connect(self.select_file)
         file_layout.addWidget(self.select_file_btn)
         main_layout.addLayout(file_layout)
@@ -1034,7 +1034,7 @@ class MainWindow(QMainWindow):
         self.similarity_spinbox.valueChanged.connect(self.on_similarity_changed)
         self.similarity_spinbox.setFixedWidth(50)
         params_layout.addWidget(
-            build_spin_group("相似度:", self.similarity_spinbox, suffix_text="%")
+            build_spin_group("Similarity:", self.similarity_spinbox, suffix_text="%")
         )
 
         self.time_spinbox = QSpinBox()
@@ -1042,7 +1042,7 @@ class MainWindow(QMainWindow):
         self.time_spinbox.setValue(int(self.time_threshold))
         self.time_spinbox.valueChanged.connect(self.on_time_changed)
         self.time_spinbox.setFixedWidth(50)
-        params_layout.addWidget(build_spin_group("超时:", self.time_spinbox))
+        params_layout.addWidget(build_spin_group("Timeout:", self.time_spinbox))
 
         self.chunk_size_spinbox = QSpinBox()
         self.chunk_size_spinbox.setRange(50, 2000)
@@ -1082,7 +1082,7 @@ class MainWindow(QMainWindow):
 
         params_layout.addWidget(window_width_widget)
 
-        self.always_on_top_checkbox = QCheckBox("保持最前")
+        self.always_on_top_checkbox = QCheckBox("Always on top")
         self.always_on_top_checkbox.setChecked(False)
         self.always_on_top_checkbox.stateChanged.connect(self.on_always_on_top_changed)
         params_layout.addWidget(self.always_on_top_checkbox)
@@ -1099,15 +1099,15 @@ class MainWindow(QMainWindow):
         input_layout.setSpacing(6)
 
         text_b_header_layout = QHBoxLayout()
-        text_b_label = QLabel("待匹配文本:")
-        self.text_b_length_label = QLabel("长度: 0")
+        text_b_label = QLabel("Input Text:")
+        self.text_b_length_label = QLabel("Length: 0")
         text_b_header_layout.addWidget(text_b_label)
         text_b_header_layout.addStretch()
         text_b_header_layout.addWidget(self.text_b_length_label)
         input_layout.addLayout(text_b_header_layout)
 
         self.text_b_edit = QTextEdit()
-        self.text_b_edit.setPlaceholderText("输入或粘贴待匹配的文本...")
+        self.text_b_edit.setPlaceholderText("Type or paste text to match...")
         self.text_b_edit.textChanged.connect(self.on_text_b_changed)
         self.text_b_edit.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
@@ -1116,7 +1116,7 @@ class MainWindow(QMainWindow):
 
         input_action_layout = QHBoxLayout()
         input_action_layout.addStretch()
-        self.match_button = QPushButton("手动匹配")
+        self.match_button = QPushButton("Match Now")
         self.match_button.clicked.connect(self.manual_match)
         input_action_layout.addWidget(self.match_button)
         input_layout.addLayout(input_action_layout)
@@ -1129,16 +1129,16 @@ class MainWindow(QMainWindow):
         result_layout.setSpacing(6)
 
         result_header_layout = QHBoxLayout()
-        result_header_layout.addWidget(QLabel("匹配结果:"))
+        result_header_layout.addWidget(QLabel("Match Result:"))
         result_header_layout.addStretch()
-        self.copy_button = QPushButton("复制结果")
+        self.copy_button = QPushButton("Copy Result")
         self.copy_button.clicked.connect(self.manual_copy_text_c)
         result_header_layout.addWidget(self.copy_button)
         result_layout.addLayout(result_header_layout)
 
         self.result_text_edit = QTextEdit()
         self.result_text_edit.setReadOnly(True)
-        self.result_text_edit.setPlaceholderText("匹配结果将在这里显示...")
+        self.result_text_edit.setPlaceholderText("Matched text will appear here...")
         self.result_text_edit.setSizePolicy(
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
@@ -1154,7 +1154,7 @@ class MainWindow(QMainWindow):
         status_bar_layout.setContentsMargins(0, 0, 0, 0)
         status_bar_layout.setSpacing(8)
 
-        self.status_label = QLabel("状态: 等待输入...")
+        self.status_label = QLabel("Status: Waiting for input...")
         self.status_label.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
@@ -1177,13 +1177,13 @@ class MainWindow(QMainWindow):
             hasattr(self, "clipboard_monitor")
             and self.clipboard_monitor.timer.isActive()
         ):
-            self.clipboard_state_label.setText("● 自动监听中")
+            self.clipboard_state_label.setText("● Auto-monitoring clipboard")
             self.clipboard_state_label.setStyleSheet(
                 "color: #15803d; font-weight: 600;"
             )
             return
 
-        self.clipboard_state_label.setText("● 监听已停止")
+        self.clipboard_state_label.setText("● Clipboard monitor stopped")
         self.clipboard_state_label.setStyleSheet("color: #6b7280; font-weight: 600;")
 
     def setup_clipboard_monitor(self):
@@ -1223,7 +1223,7 @@ class MainWindow(QMainWindow):
         )
 
         file_path, _ = QFileDialog.getOpenFileName(
-            self, "选择文本文件", default_dir, "文本文件 (*.txt);;Markdown文件 (*.md)"
+            self, "Select Text File", default_dir, "Text Files (*.txt);;Markdown Files (*.md)"
         )
         if file_path:
             # 保存文件所在目录
@@ -1245,12 +1245,12 @@ class MainWindow(QMainWindow):
                 if "/" in file_path
                 else file_path.split("\\")[-1]
             )
-            self.file_path_label.setText(f"参考文本: {file_name}")
-            self.status_label.setText("状态: 文件加载成功")
+            self.file_path_label.setText(f"Reference Text: {file_name}")
+            self.status_label.setText("Status: File loaded successfully")
             return True
         except Exception as e:
-            QMessageBox.critical(self, "错误", f"文件读取失败: {e!s}")
-            self.status_label.setText("状态: 文件加载失败")
+            QMessageBox.critical(self, "Error", f"Failed to read file: {e!s}")
+            self.status_label.setText("Status: File load failed")
             return False
 
     def on_text_b_changed(self):
@@ -1262,7 +1262,7 @@ class MainWindow(QMainWindow):
     def update_text_b_length(self):
         """更新text_b长度显示."""
         text_b = self.text_b_edit.toPlainText()
-        self.text_b_length_label.setText(f"长度: {len(text_b)}")
+        self.text_b_length_label.setText(f"Length: {len(text_b)}")
 
     def on_similarity_changed(self, value):
         """相似度阈值改变."""
@@ -1304,11 +1304,11 @@ class MainWindow(QMainWindow):
         """手动匹配."""
         text_b = self.text_b_edit.toPlainText().strip()
         if not text_b:
-            QMessageBox.warning(self, "警告", "请先输入待匹配文本！")
+            QMessageBox.warning(self, "Warning", "Please enter text to match first!")
             return
 
         if not self.text_a_content:
-            QMessageBox.warning(self, "警告", "请先选择参考文本文件！")
+            QMessageBox.warning(self, "Warning", "Please select a reference text file first!")
             return
 
         self.perform_match(text_b)
@@ -1327,13 +1327,14 @@ class MainWindow(QMainWindow):
 
             # 查找最佳匹配
             best_match, similarity, _, search_time = matcher.find_best_match(text_b)
+            best_match = best_match.lstrip(" ")
             window_report = matcher.get_last_window_report()
 
             if similarity >= self.similarity_threshold:
                 # 显示结果
                 self.result_text_edit.setPlainText(best_match)
                 self.status_label.setText(
-                    f"状态: 匹配成功！相似度: {similarity:.3f}，用时: {search_time:.3f}秒"
+                    f"Status: Match successful! Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
                 )
 
                 # 高亮相同部分
@@ -1343,13 +1344,13 @@ class MainWindow(QMainWindow):
                 if best_match:
                     self.copy_text_c_to_clipboard(best_match)
                     self.status_label.setText(
-                        f"状态: 匹配成功！已自动复制到剪切板。相似度: {similarity:.3f}，用时: {search_time:.3f}秒"
+                        f"Status: Match successful! Auto-copied to clipboard. Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
                     )
 
             else:
-                self.result_text_edit.setPlainText("未找到足够相似的匹配")
+                self.result_text_edit.setPlainText("No sufficiently similar match found")
                 self.status_label.setText(
-                    f"状态: 未找到匹配。最佳相似度: {similarity:.3f}，用时: {search_time:.3f}秒"
+                    f"Status: No match found. Best similarity: {similarity:.3f}, Time: {search_time:.3f}s"
                 )
 
             if window_report:
@@ -1359,7 +1360,7 @@ class MainWindow(QMainWindow):
 
         except Exception as e:
             QMessageBox.critical(self, "错误", f"匹配过程中出现错误:\n{e!s}")
-            self.status_label.setText("状态: 匹配失败")
+            self.status_label.setText("Status: Match failed")
 
     def is_word_boundary(self, text: str, start: int, end: int) -> bool:
         """检查是否是单词边界."""
@@ -1431,9 +1432,9 @@ class MainWindow(QMainWindow):
         text_c = self.result_text_edit.toPlainText()
         if text_c:
             self.copy_text_c_to_clipboard(text_c)
-            self.status_label.setText("状态: 已复制到剪切板")
+            self.status_label.setText("Status: Copied to clipboard")
         else:
-            QMessageBox.warning(self, "警告", "没有可复制的内容！")
+            QMessageBox.warning(self, "Warning", "There is no content to copy!")
 
     def closeEvent(self, event):
         """关闭事件."""

@@ -332,6 +332,65 @@ class TextMatcher:
         """Only treat ASCII alnum and underscore as word chars."""
         return char.isascii() and (char.isalnum() or char == "_")
 
+    @staticmethod
+    def _is_ascii_apostrophe(char: str) -> bool:
+        """Apostrophes used in English contractions."""
+        return char in {"'", "’"}
+
+    def _is_token_join(self, left_index: int, right_index: int) -> bool:
+        """Whether two adjacent characters belong to the same English token."""
+        text_len = len(self.text_a)
+        if left_index < 0 or right_index >= text_len:
+            return False
+
+        left_char = self.text_a[left_index]
+        right_char = self.text_a[right_index]
+
+        if self._is_ascii_word_char(left_char) and self._is_ascii_word_char(right_char):
+            return True
+
+        # Keep contractions together: it|'s, don|'t, I|'m.
+        if self._is_ascii_apostrophe(left_char) and self._is_ascii_word_char(right_char):
+            left_prev = self.text_a[left_index - 1] if left_index - 1 >= 0 else ""
+            return self._is_ascii_word_char(left_prev)
+
+        if self._is_ascii_apostrophe(right_char) and self._is_ascii_word_char(left_char):
+            right_next = self.text_a[right_index + 1] if right_index + 1 < text_len else ""
+            return self._is_ascii_word_char(right_next)
+
+        return False
+
+    @staticmethod
+    def _is_trailing_punctuation_char(char: str) -> bool:
+        """Characters that should stay attached to sentence endings."""
+        return char in ".,!?;:)]}\""
+
+    def _extend_trailing_punctuation(self, start: int, end: int) -> int:
+        """Include punctuation directly following the matched tail."""
+        text_len = len(self.text_a)
+        if end <= start or end >= text_len:
+            return end
+
+        prev_char = self.text_a[end - 1]
+        if not (
+            self._is_ascii_word_char(prev_char)
+            or self._is_trailing_punctuation_char(prev_char)
+        ):
+            return end
+
+        current = end
+        max_scan = 8
+        scanned = 0
+        while current < text_len and scanned < max_scan:
+            char = self.text_a[current]
+            if self._is_trailing_punctuation_char(char):
+                current += 1
+                scanned += 1
+                continue
+            break
+
+        return current
+
     def _snap_to_word_boundaries(self, start: int, end: int) -> tuple[int, int]:
         """Expand range to avoid cutting an ASCII word at either boundary."""
         text_len = len(self.text_a)
@@ -344,8 +403,7 @@ class TextMatcher:
             start > 0
             and start < text_len
             and left_scan < max_scan
-            and self._is_ascii_word_char(self.text_a[start - 1])
-            and self._is_ascii_word_char(self.text_a[start])
+            and self._is_token_join(start - 1, start)
         ):
             start -= 1
             left_scan += 1
@@ -355,8 +413,7 @@ class TextMatcher:
             end > 0
             and end < text_len
             and right_scan < max_scan
-            and self._is_ascii_word_char(self.text_a[end - 1])
-            and self._is_ascii_word_char(self.text_a[end])
+            and self._is_token_join(end - 1, end)
         ):
             end += 1
             right_scan += 1
@@ -398,6 +455,10 @@ class TextMatcher:
             candidate_start,
             candidate_end,
         )
+        candidate_end = self._extend_trailing_punctuation(
+            candidate_start,
+            candidate_end,
+        )
 
         if candidate_end <= candidate_start:
             return (original_text, match_start, match_end)
@@ -411,7 +472,10 @@ class TextMatcher:
         base_weighted = fuzz.WRatio(text_b, original_text)
         candidate_weighted = fuzz.WRatio(text_b, candidate_text)
 
-        if candidate_ratio + 1.0 < base_ratio and candidate_weighted + 1.0 < base_weighted:
+        if (
+            candidate_ratio + 1.0 < base_ratio
+            and candidate_weighted + 1.0 < base_weighted
+        ):
             return (original_text, match_start, match_end)
 
         return (candidate_text, candidate_start, candidate_end)
@@ -597,7 +661,10 @@ class TextMatcher:
 
                     if similarity >= 1.0:
                         search_time = time.time() - start_time
-                        if best_opened_start >= 0 and best_opened_end > best_opened_start:
+                        if (
+                            best_opened_start >= 0
+                            and best_opened_end > best_opened_start
+                        ):
                             best_match, best_opened_start, best_opened_end = (
                                 self._recover_missing_edges(
                                     text_b,
@@ -644,10 +711,12 @@ class TextMatcher:
             return ("无匹配文本", 0.0, -1, search_time, debug_info)
 
         if best_opened_start >= 0 and best_opened_end > best_opened_start:
-            best_match, best_opened_start, best_opened_end = self._recover_missing_edges(
-                text_b,
-                best_opened_start,
-                best_opened_end,
+            best_match, best_opened_start, best_opened_end = (
+                self._recover_missing_edges(
+                    text_b,
+                    best_opened_start,
+                    best_opened_end,
+                )
             )
             best_position = best_opened_end - 1
 

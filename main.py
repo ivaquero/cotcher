@@ -327,6 +327,42 @@ class TextMatcher:
             ratio_score * 0.50 + weighted_score * 0.35 + partial_score * 0.15
         ) / 100.0
 
+    @staticmethod
+    def _is_ascii_word_char(char: str) -> bool:
+        """Only treat ASCII alnum and underscore as word chars."""
+        return char.isascii() and (char.isalnum() or char == "_")
+
+    def _snap_to_word_boundaries(self, start: int, end: int) -> tuple[int, int]:
+        """Expand range to avoid cutting an ASCII word at either boundary."""
+        text_len = len(self.text_a)
+        start = max(0, min(start, text_len))
+        end = max(start, min(end, text_len))
+
+        max_scan = 64
+        left_scan = 0
+        while (
+            start > 0
+            and start < text_len
+            and left_scan < max_scan
+            and self._is_ascii_word_char(self.text_a[start - 1])
+            and self._is_ascii_word_char(self.text_a[start])
+        ):
+            start -= 1
+            left_scan += 1
+
+        right_scan = 0
+        while (
+            end > 0
+            and end < text_len
+            and right_scan < max_scan
+            and self._is_ascii_word_char(self.text_a[end - 1])
+            and self._is_ascii_word_char(self.text_a[end])
+        ):
+            end += 1
+            right_scan += 1
+
+        return (start, end)
+
     def _recover_missing_edges(
         self,
         text_b: str,
@@ -358,6 +394,10 @@ class TextMatcher:
         candidate_end = min(match_end + max_expand, candidate_end)
         candidate_start = max(0, candidate_start)
         candidate_end = min(len(self.text_a), candidate_end)
+        candidate_start, candidate_end = self._snap_to_word_boundaries(
+            candidate_start,
+            candidate_end,
+        )
 
         if candidate_end <= candidate_start:
             return (original_text, match_start, match_end)
@@ -1145,42 +1185,11 @@ class MainWindow(QMainWindow):
         format_red.setForeground(QColor("red"))
         format_red.setFontWeight(QFont.Weight.Bold)
 
-        # 提取文本B中的所有单词（支持中英文）
-        b_words = []
+        # 英文模式：仅提取英文单词（支持 don't 这种缩写）
+        b_words = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text_b)
 
-        # 提取英文单词
-        english_words = re.findall(r"[a-zA-Z]+", text_b)
-        b_words.extend(english_words)
-
-        # 提取中文（按字符提取，然后尝试组合）
-        chinese_chars = re.sub(r"[a-zA-Z0-9\s\W]+", "", text_b)
-
-        # 将中文文本按字符拆分，然后尝试2-3字符组合
-        if chinese_chars:
-            # 先添加单个中文字符（长度大于1）
-            b_words.extend(list(chinese_chars))
-
-            # 添加2字符组合
-            b_words.extend(
-                [
-                    chinese_chars[i] + chinese_chars[i + 1]
-                    for i in range(len(chinese_chars) - 1)
-                ]
-            )
-
-            # 添加3字符组合
-            b_words.extend(
-                [
-                    chinese_chars[i] + chinese_chars[i + 1] + chinese_chars[i + 2]
-                    for i in range(len(chinese_chars) - 2)
-                ]
-            )
-
-        # 去除重复和单字符（英文除外）
-        b_words = list(set(b_words))
-        b_words = [
-            word for word in b_words if len(word) > 1 or re.match(r"[a-zA-Z]", word)
-        ]
+        # 去重并过滤过短 token
+        b_words = sorted(set(word for word in b_words if len(word) > 1))
 
         # 在文本C中查找所有匹配的单词
         text_c_lower = text_c.lower()

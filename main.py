@@ -485,6 +485,62 @@ class TextMatcher:
 
         return (candidate_text, candidate_start, candidate_end)
 
+    def _score_full_match_candidate(self, text_b: str, candidate_text: str) -> float:
+        """Score full-length candidates with reduced partial-match bias."""
+        if not text_b or not candidate_text:
+            return 0.0
+
+        ratio_score = fuzz.ratio(text_b, candidate_text)
+        weighted_score = fuzz.WRatio(text_b, candidate_text)
+        partial_score = fuzz.partial_ratio(text_b, candidate_text)
+        return (
+            ratio_score * 0.55 + weighted_score * 0.35 + partial_score * 0.10
+        ) / 100.0
+
+    def _merge_chunk_matches(
+        self,
+        text_b: str,
+        matched_chunks: list[str],
+        chunk_ranges: list[tuple[int, int]],
+    ) -> tuple[str, float, int]:
+        """Choose between direct chunk concat and contiguous span recovery."""
+        concat_match = "".join(matched_chunks)
+        concat_score = self._score_full_match_candidate(text_b, concat_match)
+        concat_end = chunk_ranges[-1][1] - 1 if chunk_ranges else -1
+
+        if not chunk_ranges:
+            return (concat_match, concat_score, concat_end)
+
+        merged_start = min(item[0] for item in chunk_ranges)
+        merged_end = max(item[1] for item in chunk_ranges)
+        if merged_end <= merged_start:
+            return (concat_match, concat_score, concat_end)
+
+        contiguous_match = self.text_a[merged_start:merged_end]
+        if not contiguous_match:
+            return (concat_match, concat_score, concat_end)
+
+        contiguous_match, _, contiguous_end = self._recover_missing_edges(
+            text_b,
+            merged_start,
+            merged_end,
+        )
+        contiguous_score = self._score_full_match_candidate(text_b, contiguous_match)
+        contiguous_last_pos = contiguous_end - 1
+
+        concat_gap = abs(len(concat_match) - len(text_b))
+        contiguous_gap = abs(len(contiguous_match) - len(text_b))
+        length_tolerance = max(6, len(text_b) // 25)
+        prefer_contiguous = (
+            contiguous_score >= concat_score - 0.015
+            and contiguous_gap <= concat_gap + length_tolerance
+        )
+
+        if prefer_contiguous or contiguous_score > concat_score + 0.01:
+            return (contiguous_match, contiguous_score, contiguous_last_pos)
+
+        return (concat_match, concat_score, concat_end)
+
     def _build_single_debug(
         self,
         text_b_length: int,
@@ -758,6 +814,7 @@ class TextMatcher:
             text_b[i : i + chunk_size] for i in range(0, len(text_b), chunk_size)
         ]
         matched_chunks: list[str] = []
+        chunk_ranges: list[tuple[int, int]] = []
         chunk_similarities: list[float] = []
         chunk_debugs: list[dict[str, int]] = []
         last_chunk_end_pos = -1
@@ -768,6 +825,11 @@ class TextMatcher:
             if remaining_time <= 0:
                 self._store_last_debug(chunk_debugs)
                 return ("无匹配文本", 0.0, -1, elapsed)
+
+            if chunk_index > 0:
+                # 小幅回退，避免上一段命中过深导致跨句跳过。
+                backtrack = max(4, len(chunk_text) // 8)
+                self.last_search_end_pos = max(0, self.last_search_end_pos - backtrack)
 
             use_last_pos = start_from_last_pos if chunk_index == 0 else True
             chunk_match, chunk_similarity, chunk_end_pos, _, debug_info = (
@@ -786,15 +848,26 @@ class TextMatcher:
 
             matched_chunks.append(chunk_match)
             chunk_similarities.append(chunk_similarity)
+            chunk_start_pos = max(0, chunk_end_pos - len(chunk_match) + 1)
+            chunk_ranges.append((chunk_start_pos, chunk_end_pos + 1))
             last_chunk_end_pos = chunk_end_pos
 
-        final_match = "".join(matched_chunks)
-        final_similarity = sum(chunk_similarities) / len(chunk_similarities)
+        merged_match, merged_similarity, merged_end_pos = self._merge_chunk_matches(
+            text_b,
+            matched_chunks,
+            chunk_ranges,
+        )
+        final_similarity = max(
+            sum(chunk_similarities) / len(chunk_similarities),
+            merged_similarity,
+        )
+        final_end_pos = merged_end_pos if merged_end_pos >= 0 else last_chunk_end_pos
+
         self._store_last_debug(chunk_debugs)
         return (
-            final_match,
+            merged_match,
             final_similarity,
-            last_chunk_end_pos,
+            final_end_pos,
             time.time() - start_time,
         )
 

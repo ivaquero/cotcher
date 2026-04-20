@@ -178,7 +178,7 @@ class TextMatcher:
         text_a: str,
         similarity_threshold: float,
         time_threshold: float,
-        chunk_size: int = 200,
+        chunk_size: int = 400,
         candidate_window_width_scale: float = 1.0,
     ):
         self.text_a = text_a
@@ -961,6 +961,7 @@ class ClipboardMonitor(QObject):
         self.monitor_interval = max(50, int(interval))
         self.timer.setInterval(self.monitor_interval)
 
+
 class MainWindow(QMainWindow):
     """主窗口."""
 
@@ -1172,9 +1173,14 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "clipboard_state_label"):
             return
 
-        if hasattr(self, "clipboard_monitor") and self.clipboard_monitor.timer.isActive():
+        if (
+            hasattr(self, "clipboard_monitor")
+            and self.clipboard_monitor.timer.isActive()
+        ):
             self.clipboard_state_label.setText("● 自动监听中")
-            self.clipboard_state_label.setStyleSheet("color: #15803d; font-weight: 600;")
+            self.clipboard_state_label.setStyleSheet(
+                "color: #15803d; font-weight: 600;"
+            )
             return
 
         self.clipboard_state_label.setText("● 监听已停止")

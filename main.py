@@ -9,7 +9,6 @@ import time
 from dataclasses import dataclass
 
 from PySide6.QtCore import (
-    QEvent,
     QObject,
     QPoint,
     QRect,
@@ -350,12 +349,18 @@ class TextMatcher:
             return True
 
         # Keep contractions together: it|'s, don|'t, I|'m.
-        if self._is_ascii_apostrophe(left_char) and self._is_ascii_word_char(right_char):
+        if self._is_ascii_apostrophe(left_char) and self._is_ascii_word_char(
+            right_char
+        ):
             left_prev = self.text_a[left_index - 1] if left_index - 1 >= 0 else ""
             return self._is_ascii_word_char(left_prev)
 
-        if self._is_ascii_apostrophe(right_char) and self._is_ascii_word_char(left_char):
-            right_next = self.text_a[right_index + 1] if right_index + 1 < text_len else ""
+        if self._is_ascii_apostrophe(right_char) and self._is_ascii_word_char(
+            left_char
+        ):
+            right_next = (
+                self.text_a[right_index + 1] if right_index + 1 < text_len else ""
+            )
             return self._is_ascii_word_char(right_next)
 
         return False
@@ -363,7 +368,7 @@ class TextMatcher:
     @staticmethod
     def _is_trailing_punctuation_char(char: str) -> bool:
         """Characters that should stay attached to sentence endings."""
-        return char in ".,!?;:)]}\""
+        return char in '.,!?;:)]}"'
 
     def _extend_trailing_punctuation(self, start: int, end: int) -> int:
         """Include punctuation directly following the matched tail."""
@@ -803,7 +808,8 @@ class ClipboardMonitor(QObject):
         super().__init__(parent)
         self.last_text = ""
         self.monitor_interval = max(50, int(monitor_interval))  # 监听间隔（毫秒）
-        self.copy_trigger_deadline = 0.0
+        self.suppressed_text = ""
+        self.suppressed_until = 0.0
         self.timer = QTimer(self)
         self.timer.setInterval(self.monitor_interval)
         self.timer.timeout.connect(self.poll_clipboard)
@@ -816,38 +822,71 @@ class ClipboardMonitor(QObject):
         self.timer.start()
 
     def poll_clipboard(self):
-        """轮询剪切板文本变化."""
+        """轮询剪切板文本变化（自动监听所有外部复制）."""
         try:
             clipboard = QApplication.clipboard()
             if clipboard is None:
                 return
 
             text = clipboard.text()
-            now = time.monotonic()
-            if text != self.last_text:
-                self.last_text = text
-                if text and now <= self.copy_trigger_deadline:
-                    self.text_detected.emit(text)
-                    # 一次快捷键只消费一次剪切板更新
-                    self.copy_trigger_deadline = 0.0
+            if text == self.last_text:
+                return
+
+            self.last_text = text
+            if not text:
+                return
+
+            if self._is_suppressed_text(text):
+                return
+
+            self.text_detected.emit(text)
         except Exception as e:
             print(f"剪切板监听错误: {e}")
+
+    def _is_suppressed_text(self, text: str) -> bool:
+        """Ignore clipboard content that was copied by this app itself."""
+        now = time.monotonic()
+        if now > self.suppressed_until:
+            self.suppressed_text = ""
+            self.suppressed_until = 0.0
+            return False
+
+        if text != self.suppressed_text:
+            return False
+
+        # Suppression is single-use: consume once then clear.
+        self.suppressed_text = ""
+        self.suppressed_until = 0.0
+        return True
+
+    def set_clipboard_text(self, text: str, suppress_next_detect: bool = True) -> bool:
+        """Write clipboard text and optionally suppress the next self-induced detection."""
+        if not text:
+            return False
+
+        clipboard = QApplication.clipboard()
+        if clipboard is None:
+            return False
+
+        if suppress_next_detect:
+            window_seconds = max(1.0, self.monitor_interval / 1000.0 + 0.2)
+            self.suppressed_text = text
+            self.suppressed_until = time.monotonic() + window_seconds
+
+        clipboard.setText(text)
+        self.last_text = text
+        return True
 
     def stop(self):
         """停止监听."""
         self.timer.stop()
+        self.suppressed_text = ""
+        self.suppressed_until = 0.0
 
     def set_monitor_interval(self, interval):
         """设置监听间隔."""
         self.monitor_interval = max(50, int(interval))
         self.timer.setInterval(self.monitor_interval)
-
-    def arm_copy_trigger(self):
-        """为下一次剪切板变化开启授权窗口（由 Ctrl+C / Command+C 触发）."""
-        # 允许窗口至少 1 秒，避免轮询间隔较大时漏检
-        window_seconds = max(1.0, self.monitor_interval / 1000.0 + 0.2)
-        self.copy_trigger_deadline = time.monotonic() + window_seconds
-
 
 class MainWindow(QMainWindow):
     """主窗口."""
@@ -870,7 +909,6 @@ class MainWindow(QMainWindow):
 
         self.init_ui()
         self.setup_clipboard_monitor()
-        self.setup_copy_shortcut_listener()
 
     def init_ui(self):
         """初始化UI - 分区布局."""
@@ -1038,35 +1076,59 @@ class MainWindow(QMainWindow):
         main_layout.addWidget(content_splitter, 1)
 
         # 底部状态栏
+        status_bar_layout = QHBoxLayout()
+        status_bar_layout.setContentsMargins(0, 0, 0, 0)
+        status_bar_layout.setSpacing(8)
+
         self.status_label = QLabel("状态: 等待输入...")
         self.status_label.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
-        main_layout.addWidget(self.status_label)
+        status_bar_layout.addWidget(self.status_label, 1)
+
+        self.clipboard_state_label = QLabel()
+        self.clipboard_state_label.setSizePolicy(
+            QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred
+        )
+        status_bar_layout.addWidget(self.clipboard_state_label, 0)
+
+        main_layout.addLayout(status_bar_layout)
+
+    def update_clipboard_state_label(self):
+        """Update clipboard monitor status indicator."""
+        if not hasattr(self, "clipboard_state_label"):
+            return
+
+        if hasattr(self, "clipboard_monitor") and self.clipboard_monitor.timer.isActive():
+            self.clipboard_state_label.setText("● 自动监听中")
+            self.clipboard_state_label.setStyleSheet("color: #15803d; font-weight: 600;")
+            return
+
+        self.clipboard_state_label.setText("● 监听已停止")
+        self.clipboard_state_label.setStyleSheet("color: #6b7280; font-weight: 600;")
 
     def setup_clipboard_monitor(self):
-        """设置剪切板监听."""
+        """设置剪切板监听（自动同步外部复制到 text_b）."""
         self.clipboard_monitor = ClipboardMonitor(parent=self)
         self.clipboard_monitor.text_detected.connect(self.on_clipboard_text)
         self.clipboard_monitor.start()
+        self.update_clipboard_state_label()
 
-    def setup_copy_shortcut_listener(self):
-        """监听 Ctrl+C / Command+C，用于授权剪切板同步."""
-        app = QApplication.instance()
-        if app is not None:
-            app.installEventFilter(self)
+    def copy_text_c_to_clipboard(self, text_c: str):
+        """Copy result text and suppress self-copied clipboard feedback."""
+        if not text_c:
+            return
 
-    def eventFilter(self, watched, event):
-        """仅在 Ctrl+C / Command+C 时允许下一次剪切板文本同步到 text_b."""
-        if event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_C:
-            modifiers = event.modifiers()
-            has_copy_modifier = bool(
-                modifiers & Qt.KeyboardModifier.ControlModifier
-                or modifiers & Qt.KeyboardModifier.MetaModifier
+        if hasattr(self, "clipboard_monitor"):
+            self.clipboard_monitor.set_clipboard_text(
+                text_c,
+                suppress_next_detect=True,
             )
-            if has_copy_modifier and hasattr(self, "clipboard_monitor"):
-                self.clipboard_monitor.arm_copy_trigger()
-        return super().eventFilter(watched, event)
+            return
+
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(text_c)
 
     def on_text_a_changed(self):
         """文本A改变时的处理 - 现在通过文件加载."""
@@ -1198,10 +1260,9 @@ class MainWindow(QMainWindow):
                 # 高亮相同部分
                 self.highlight_common_parts(text_b, best_match)
 
-                # text_c 不为空时自动复制
+                # text_c 不为空时自动复制（并抑制自复制回灌为下一次 text_b）
                 if best_match:
-                    clipboard = QApplication.clipboard()
-                    clipboard.setText(best_match)
+                    self.copy_text_c_to_clipboard(best_match)
                     self.status_label.setText(
                         f"状态: 匹配成功！已自动复制到剪切板。相似度: {similarity:.3f}，用时: {search_time:.3f}秒"
                     )
@@ -1258,7 +1319,7 @@ class MainWindow(QMainWindow):
         b_words = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text_b)
 
         # 去重并过滤过短 token
-        b_words = sorted(set(word for word in b_words if len(word) > 1))
+        b_words = sorted({word for word in b_words if len(word) > 1})
 
         # 在文本C中查找所有匹配的单词
         text_c_lower = text_c.lower()
@@ -1290,18 +1351,13 @@ class MainWindow(QMainWindow):
         """手动复制文本C到剪切板."""
         text_c = self.result_text_edit.toPlainText()
         if text_c:
-            clipboard = QApplication.clipboard()
-            clipboard.setText(text_c)
+            self.copy_text_c_to_clipboard(text_c)
             self.status_label.setText("状态: 已复制到剪切板")
         else:
             QMessageBox.warning(self, "警告", "没有可复制的内容！")
 
     def closeEvent(self, event):
         """关闭事件."""
-        app = QApplication.instance()
-        if app is not None:
-            app.removeEventFilter(self)
-
         # 停止剪切板监听
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.stop()

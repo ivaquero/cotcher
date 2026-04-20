@@ -194,20 +194,21 @@ class TextMatcher:
 
     def _build_window_plan(self, text_b_length: int) -> WindowPlan:
         """Build window ranges before and after context expansion."""
-        base_min_ratio = 0.85
+        base_min_ratio = 0.90
         base_max_ratio = 1.35
         center_ratio = (base_min_ratio + base_max_ratio) / 2.0
         half_width = (
             (base_max_ratio - base_min_ratio) / 2.0 * self.candidate_window_width_scale
         )
-        min_ratio = max(0.50, center_ratio - half_width)
+        min_ratio = max(0.55, center_ratio - half_width)
         max_ratio = max(min_ratio + 0.05, center_ratio + half_width)
 
         core_min = max(1, int(text_b_length * min_ratio))
         core_max = max(core_min, int(text_b_length * max_ratio))
         core_mid = max(core_min, min(core_max, text_b_length))
 
-        extra_length = max(2, int(text_b_length * 0.03))
+        # 额外上下文扩大，降低命中片段在头尾被截断的概率。
+        extra_length = max(4, int(text_b_length * 0.08))
         text_a_length = len(self.text_a)
         opened_min = min(text_a_length, core_min + extra_length * 2)
         opened_mid = min(text_a_length, core_mid + extra_length * 2)
@@ -326,6 +327,55 @@ class TextMatcher:
             ratio_score * 0.50 + weighted_score * 0.35 + partial_score * 0.15
         ) / 100.0
 
+    def _recover_missing_edges(
+        self,
+        text_b: str,
+        match_start: int,
+        match_end: int,
+    ) -> tuple[str, int, int]:
+        """Realign boundaries to recover missing head/tail words and trim noise."""
+        if match_start < 0 or match_end <= match_start or not text_b:
+            return ("", match_start, match_end)
+
+        original_text = self.text_a[match_start:match_end]
+        if not original_text:
+            return ("", match_start, match_end)
+
+        alignment = fuzz.partial_ratio_alignment(text_b, original_text)
+        src_start = int(alignment.src_start)
+        src_end = int(alignment.src_end)
+        dest_start = int(alignment.dest_start)
+        dest_end = int(alignment.dest_end)
+
+        # 以对齐片段为锚点：去掉窗口噪音，并补回 text_b 未覆盖到的头尾字符。
+        aligned_start = match_start + dest_start
+        aligned_end = match_start + dest_end
+        candidate_start = aligned_start - src_start
+        candidate_end = aligned_end + (len(text_b) - src_end)
+
+        max_expand = max(10, int(len(text_b) * 0.45))
+        candidate_start = max(match_start - max_expand, candidate_start)
+        candidate_end = min(match_end + max_expand, candidate_end)
+        candidate_start = max(0, candidate_start)
+        candidate_end = min(len(self.text_a), candidate_end)
+
+        if candidate_end <= candidate_start:
+            return (original_text, match_start, match_end)
+
+        candidate_text = self.text_a[candidate_start:candidate_end]
+        if not candidate_text:
+            return (original_text, match_start, match_end)
+
+        base_ratio = fuzz.ratio(text_b, original_text)
+        candidate_ratio = fuzz.ratio(text_b, candidate_text)
+        base_weighted = fuzz.WRatio(text_b, original_text)
+        candidate_weighted = fuzz.WRatio(text_b, candidate_text)
+
+        if candidate_ratio + 1.0 < base_ratio and candidate_weighted + 1.0 < base_weighted:
+            return (original_text, match_start, match_end)
+
+        return (candidate_text, candidate_start, candidate_end)
+
     def _build_single_debug(
         self,
         text_b_length: int,
@@ -415,6 +465,9 @@ class TextMatcher:
         best_match = ""
         best_similarity = 0.0
         best_position = -1
+        best_opened_start = -1
+        best_opened_end = -1
+        best_core_end = -1
         evaluated_windows = 0
         text_a_length = len(self.text_a)
         search_start_pos = self.last_search_end_pos if start_from_last_pos else 0
@@ -485,6 +538,9 @@ class TextMatcher:
                     current_window, current_last_char_index = self._make_window(
                         window_start, window_length, plan.extra_length
                     )
+                    core_end = min(text_a_length, window_start + window_length)
+                    opened_start = max(0, window_start - plan.extra_length)
+                    opened_end = min(text_a_length, core_end + plan.extra_length)
                     similarity = self._calculate_similarity(
                         text_b,
                         current_window,
@@ -495,10 +551,30 @@ class TextMatcher:
                         best_similarity = similarity
                         best_match = current_window
                         best_position = current_last_char_index
+                        best_opened_start = opened_start
+                        best_opened_end = opened_end
+                        best_core_end = core_end
 
                     if similarity >= 1.0:
                         search_time = time.time() - start_time
-                        self.last_search_end_pos = best_position + 1
+                        if best_opened_start >= 0 and best_opened_end > best_opened_start:
+                            best_match, best_opened_start, best_opened_end = (
+                                self._recover_missing_edges(
+                                    text_b,
+                                    best_opened_start,
+                                    best_opened_end,
+                                )
+                            )
+                            best_position = best_opened_end - 1
+
+                        if best_core_end >= 0:
+                            self.last_search_end_pos = max(
+                                search_start_pos,
+                                best_core_end,
+                            )
+                        else:
+                            self.last_search_end_pos = best_position + 1
+
                         debug_info = self._build_single_debug(
                             text_b_length=text_b_length,
                             plan=plan,
@@ -527,7 +603,19 @@ class TextMatcher:
         if best_similarity == 0.0:
             return ("无匹配文本", 0.0, -1, search_time, debug_info)
 
-        self.last_search_end_pos = best_position + 1
+        if best_opened_start >= 0 and best_opened_end > best_opened_start:
+            best_match, best_opened_start, best_opened_end = self._recover_missing_edges(
+                text_b,
+                best_opened_start,
+                best_opened_end,
+            )
+            best_position = best_opened_end - 1
+
+        if best_core_end >= 0:
+            self.last_search_end_pos = max(search_start_pos, best_core_end)
+        else:
+            self.last_search_end_pos = best_position + 1
+
         return (best_match, best_similarity, best_position, search_time, debug_info)
 
     def find_best_match(

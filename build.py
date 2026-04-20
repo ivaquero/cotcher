@@ -8,13 +8,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-EXCLUDED_QT_MODULES = [
-    "PySide6.QtDBus",
-    "PySide6.QtNetwork",
-    "PySide6.QtSvg",
-]
-UNWANTED_QT_RUNTIME_TOKENS = ("qtdbus", "qtnetwork", "qtsvg")
-
 
 def clean_build_files():
     """Clean build files."""
@@ -107,6 +100,9 @@ def clean_unnecessary_files():
     patterns_to_remove = [
         "*.pyc",
         "*.pyo",
+        "*.pyd",  # Python bytecode
+        "*.so",
+        "*.dylib",  # Shared libraries (keep only essential ones)
         "__pycache__",
         "*.egg-info",  # Python cache and metadata
         "*.dist-info",
@@ -267,24 +263,19 @@ def build_executable():
         "main.py",
         "--name=cotcher",
         "--windowed",
+        "--onefile",
         "--clean",
         "--noconfirm",
         "--strip",  # Strip debug symbols
         "--optimize=2",  # Python bytecode optimization
         "--noupx",  # Disable UPX for now to avoid potential issues
-        *[f"--exclude-module={module_name}" for module_name in EXCLUDED_QT_MODULES],
     ]
 
     # Platform-specific options
-    current_system = platform.system()
-    if current_system == "Windows":
-        # Use onedir on Windows so runtime DLLs ship alongside cotcher.exe.
-        cmd = [*base_cmd, "--onedir"]
-    elif current_system == "Darwin":
-        # Keep .app bundle output for DMG packaging.
-        cmd = [*base_cmd, "--onedir", "--osx-bundle-identifier=com.cotcher.app"]
+    if platform.system() == "Darwin":
+        cmd = [*base_cmd, "--osx-bundle-identifier=com.cotcher.app"]
     else:
-        cmd = [*base_cmd, "--onedir"]
+        cmd = base_cmd
 
     result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
 
@@ -320,40 +311,28 @@ def create_windows_package():
     """Create Windows ZIP package."""
     print("Creating Windows ZIP package...")
 
-    # Prefer onedir output: dist/cotcher/cotcher.exe
-    onedir_exe = Path("dist/cotcher/cotcher.exe")
-    onefile_exe = Path("dist/cotcher.exe")
-
-    if onedir_exe.exists():
-        shutil.make_archive(
-            "cotcher-windows",
-            "zip",
-            root_dir="dist",
-            base_dir="cotcher",
-        )
-        print("Created: cotcher-windows.zip (onedir, includes DLLs)")
+    # Check for Windows executable (with .exe extension)
+    exe_file = Path("dist/cotcher.exe")
+    if exe_file.exists():
+        # Create ZIP file containing the executable
+        shutil.make_archive("cotcher-windows", "zip", "dist")
+        print("Created: cotcher-windows.zip")
+    else:
+        print("Error: dist/cotcher.exe does not exist")
         return
-
-    # Backward-compatible fallback for onefile output
-    if onefile_exe.exists():
-        shutil.make_archive("cotcher-windows", "zip", "dist", "cotcher.exe")
-        print("Created: cotcher-windows.zip (onefile)")
-        return
-
-    print("Error: dist/cotcher/cotcher.exe or dist/cotcher.exe does not exist")
 
 
 def create_macos_package():
     """Create macOS DMG package."""
     print("Creating macOS DMG package...")
 
-    # Check if .app package exists
+    # Check if .app package or regular executable exists
     app_dir = Path("dist/cotcher.app")
 
     if app_dir.exists():
         source_dir = app_dir
     else:
-        print("Error: dist/cotcher.app does not exist")
+        print("Error: dist/cotcher.app or dist/cotcher does not exist")
         return
 
     # Use hdiutil to create DMG

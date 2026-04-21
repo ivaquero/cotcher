@@ -12,9 +12,10 @@ from pathlib import Path
 AUTHOR_SIGNATURE = "Yáng Xīnbīn"
 AUTHOR_COPYRIGHT = f"© {AUTHOR_SIGNATURE}"
 
-MACOS_SVG_ICON_PATH = Path("assets/icon.svg")
-MACOS_ICNS_ICON_PATH = Path("assets/icon.icns")
-WINDOWS_ICO_ICON_PATH = Path("assets/icon.ico")
+BASE_DIR = Path(__file__).resolve().parent
+MACOS_SVG_ICON_PATH = BASE_DIR / "assets" / "icon.svg"
+MACOS_ICNS_ICON_PATH = BASE_DIR / "assets" / "icon.icns"
+WINDOWS_ICO_ICON_PATH = BASE_DIR / "assets" / "icon.ico"
 
 WINDOWS_SIGN_ENABLED_ENV = "COTCHER_WINDOWS_SIGN"
 WINDOWS_SIGNTOOL_ENV = "WINDOWS_SIGNTOOL_PATH"
@@ -474,7 +475,7 @@ def build_executable():
         "--strip",  # Strip debug symbols
         "--optimize=2",  # Python bytecode optimization
         "--noupx",  # Disable UPX for now to avoid potential issues
-        f"--add-data=assets/icon.svg{data_separator}assets",
+        f"--add-data={MACOS_SVG_ICON_PATH}{data_separator}assets",
     ]
 
     # Platform-specific options
@@ -485,6 +486,8 @@ def build_executable():
             cmd.append(f"--icon={macos_icon_path}")
     elif platform.system() == "Windows":
         windows_icon_path = prepare_windows_icon_ico()
+        if windows_icon_path:
+            print(f"Using Windows executable icon: {windows_icon_path}")
         cmd = (
             [*base_cmd, f"--icon={windows_icon_path}"]
             if windows_icon_path
@@ -586,6 +589,7 @@ def main():
     """Main function."""
     print("Cotcher Build Tool")
     print("==================")
+    os.chdir(BASE_DIR)
 
     # Clean old build files
     clean_build_files()

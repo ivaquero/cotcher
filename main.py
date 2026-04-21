@@ -1088,11 +1088,6 @@ class MainWindow(QMainWindow):
         self.always_on_top_checkbox.setChecked(True)
         self.always_on_top_checkbox.stateChanged.connect(self.on_always_on_top_changed)
         params_layout.addWidget(self.always_on_top_checkbox)
-
-        self.auto_paste_checkbox = QCheckBox("Auto paste")
-        self.auto_paste_checkbox.setChecked(False)
-        self.auto_paste_checkbox.stateChanged.connect(self.on_auto_paste_changed)
-        params_layout.addWidget(self.auto_paste_checkbox)
         main_layout.addWidget(params_widget)
 
         # 中部区域：可拖拽分割，上方输入，下方结果
@@ -1138,6 +1133,10 @@ class MainWindow(QMainWindow):
         result_header_layout = QHBoxLayout()
         result_header_layout.addWidget(QLabel("Match Result:"))
         result_header_layout.addStretch()
+        self.auto_paste_checkbox = QCheckBox("Auto paste")
+        self.auto_paste_checkbox.setChecked(False)
+        self.auto_paste_checkbox.stateChanged.connect(self.on_auto_paste_changed)
+        result_header_layout.addWidget(self.auto_paste_checkbox)
         self.copy_button = QPushButton("Copy Result")
         self.copy_button.clicked.connect(self.manual_copy_text_c)
         result_header_layout.addWidget(self.copy_button)

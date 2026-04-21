@@ -159,12 +159,6 @@ block_cipher = None
 EXCLUDED_MODULES = [
     # 标准库模块 (基于实际分析结果)
     'uuid', 'codecs', 'email', 'socket', 'itertools', 'ftplib', 'secrets', 'html', 'math', 'hashlib', 'trace', 'locale', 'keyword', 'pickletools', 'atexit', 'tempfile', 'rlcompleter', 'inspect', 'xml', 'csv', 'abc', 'dis', 'gettext', 'pdb', 'enum', 'contextvars', 'functools', 'timeit', 'statistics', 'hmac', 'gc', 'dbm', 'weakref', 'struct', 'calendar', 'symbol', 'signal', 'pickle', 'mailbox', 'ctypes', 'code', 'multiprocessing', 'faulthandler', 'shelve', 'asyncio', 'os', 'dataclasses', 'stringprep', 'copy', 'sqlite3', 'threading', 'token', 'tokenize', 'pprint', 'cmath', 'profile', 'fractions', 'typing', 'subprocess', 'py_compile', 'gzip', 'pyclbr', 'lzma', 'random', 'shutil', 'bz2', 'array', 'xmlrpc', 'http', 'datetime', 'mmap', 'pstats', 'reprlib', 'codeop', 'readline', 'graphlib', 'wsgiref', 'decimal', '__future__', 'tracemalloc', 'json', 'concurrent', 'encodings', 'smtplib', 'collections', 'urllib', 'tarfile', 'warnings', 'cProfile', 'symtable', 'linecache', 'compileall', 'numbers', 'filecmp', 'zipfile', 'ssl', 'contextlib', 'types', 'unicodedata', 'traceback',
-    # 大型科学计算库
-    'numpy', 'scipy', 'pandas', 'matplotlib', 'sklearn', 'tensorflow', 'torch',
-    # Web框架
-    'django', 'flask', 'tornado', 'fastapi', 'requests', 'urllib3', 'aiohttp',
-    # 数据库库
-    'sqlalchemy', 'pymongo', 'redis',
     # 其他大型模块
     'tkinter', 'idlelib', 'turtle', 'pygame', 'PIL', 'pillow',
     # 开发工具
@@ -189,7 +183,7 @@ a = Analysis(
     ['main.py'],
     pathex=[],
     binaries=[],
-    datas=[],
+    datas=[('assets/icon.svg', 'assets')],
     hiddenimports=PYSIDE6_MODULES + ['rapidfuzz'],
     hookspath=[],
     hooksconfig={},
@@ -256,6 +250,8 @@ def build_executable():
     print("Starting build executable...")
 
     # Base PyInstaller command with optimization flags
+    data_separator = ';' if platform.system() == "Windows" else ':'
+
     base_cmd = [
         sys.executable,
         "-m",
@@ -269,6 +265,7 @@ def build_executable():
         "--strip",  # Strip debug symbols
         "--optimize=2",  # Python bytecode optimization
         "--noupx",  # Disable UPX for now to avoid potential issues
+        f"--add-data=assets/icon.svg{data_separator}assets",
     ]
 
     # Platform-specific options

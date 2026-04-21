@@ -18,7 +18,7 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
+from PySide6.QtGui import QColor, QFont, QIcon, QTextCharFormat, QTextCursor
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -1083,7 +1083,7 @@ class MainWindow(QMainWindow):
         params_layout.addWidget(window_width_widget)
 
         self.always_on_top_checkbox = QCheckBox("Always on top")
-        self.always_on_top_checkbox.setChecked(False)
+        self.always_on_top_checkbox.setChecked(True)
         self.always_on_top_checkbox.stateChanged.connect(self.on_always_on_top_changed)
         params_layout.addWidget(self.always_on_top_checkbox)
         main_layout.addWidget(params_widget)
@@ -1223,7 +1223,10 @@ class MainWindow(QMainWindow):
         )
 
         file_path, _ = QFileDialog.getOpenFileName(
-            self, "Select Text File", default_dir, "Text Files (*.txt);;Markdown Files (*.md)"
+            self,
+            "Select Text File",
+            default_dir,
+            "Text Files (*.txt);;Markdown Files (*.md)",
         )
         if file_path:
             # 保存文件所在目录
@@ -1308,7 +1311,9 @@ class MainWindow(QMainWindow):
             return
 
         if not self.text_a_content:
-            QMessageBox.warning(self, "Warning", "Please select a reference text file first!")
+            QMessageBox.warning(
+                self, "Warning", "Please select a reference text file first!"
+            )
             return
 
         self.perform_match(text_b)
@@ -1348,7 +1353,9 @@ class MainWindow(QMainWindow):
                     )
 
             else:
-                self.result_text_edit.setPlainText("No sufficiently similar match found")
+                self.result_text_edit.setPlainText(
+                    "No sufficiently similar match found"
+                )
                 self.status_label.setText(
                     f"Status: No match found. Best similarity: {similarity:.3f}, Time: {search_time:.3f}s"
                 )
@@ -1444,12 +1451,24 @@ class MainWindow(QMainWindow):
         event.accept()
 
 
+def resolve_asset_path(relative_path: str) -> str:
+    """Resolve asset path in both source and PyInstaller onefile mode."""
+    base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base_dir, relative_path)
+
+
 def main():
     """主函数."""
     app = QApplication(sys.argv)
 
     # 设置应用样式
     app.setStyle("Fusion")
+
+    icon_path = resolve_asset_path(os.path.join("assets", "icon.svg"))
+    if os.path.exists(icon_path):
+        app_icon = QIcon(icon_path)
+        if not app_icon.isNull():
+            app.setWindowIcon(app_icon)
 
     # 创建并显示主窗口
     window = MainWindow()

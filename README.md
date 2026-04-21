@@ -80,3 +80,17 @@ python .\build.py
 
 签名失败时，构建会直接失败并输出 `signtool` 错误信息。
 
+## macOS 应用图标（.app）
+
+`build.py` 会在 macOS 下自动将 `assets/icon.svg` 转换为 `assets/icon.icns`，并通过 PyInstaller 的 `--icon` 参数注入到 `.app`。
+
+依赖系统工具：`rsvg-convert`、`iconutil`。
+
+如果图标缺失、图标工具缺失或转换失败，则不传 `--icon`，回退到 PyInstaller 默认 macOS 图标。
+
+## Windows 可执行文件图标（.exe）
+
+`build.py` 在 Windows 下会为 `cotcher.exe` 注入 `assets/icon.ico`。
+
+- 若 `assets/icon.ico` 已存在，将直接用于 `--icon`。
+- 若缺失，则不传 `--icon`，回退到 PyInstaller 默认 Windows 图标。

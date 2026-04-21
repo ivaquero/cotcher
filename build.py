@@ -12,6 +12,10 @@ from pathlib import Path
 AUTHOR_SIGNATURE = "Yáng Xīnbīn"
 AUTHOR_COPYRIGHT = f"© {AUTHOR_SIGNATURE}"
 
+MACOS_SVG_ICON_PATH = Path("assets/icon.svg")
+MACOS_ICNS_ICON_PATH = Path("assets/icon.icns")
+WINDOWS_ICO_ICON_PATH = Path("assets/icon.ico")
+
 WINDOWS_SIGN_ENABLED_ENV = "COTCHER_WINDOWS_SIGN"
 WINDOWS_SIGNTOOL_ENV = "WINDOWS_SIGNTOOL_PATH"
 WINDOWS_CERT_FILE_ENV = "WINDOWS_SIGN_CERT_FILE"
@@ -159,6 +163,105 @@ def clean_unnecessary_files():
         print(f"Removed {removed_count} unnecessary files ({size_mb:.1f} MB) from dist")
 
 
+def run_command(cmd: list[str], error_prefix: str) -> bool:
+    """Run a command and print stdout/stderr when it fails."""
+    result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
+    if result.returncode == 0:
+        return True
+
+    print(error_prefix)
+    if result.stdout:
+        print(result.stdout)
+    if result.stderr:
+        print(result.stderr)
+    return False
+
+
+def prepare_macos_icon_icns() -> str | None:
+    """Generate macOS .icns from assets/icon.svg when possible."""
+    if platform.system() != "Darwin":
+        return None
+
+    if not MACOS_SVG_ICON_PATH.exists() and MACOS_ICNS_ICON_PATH.exists():
+        return str(MACOS_ICNS_ICON_PATH)
+    if not MACOS_SVG_ICON_PATH.exists():
+        print(
+            f"Warning: {MACOS_SVG_ICON_PATH} not found. "
+            "Using PyInstaller default macOS icon."
+        )
+        return None
+
+    missing_tools = [
+        tool for tool in ["rsvg-convert", "iconutil"] if shutil.which(tool) is None
+    ]
+    if missing_tools:
+        print(
+            "Warning: missing tools for macOS icon generation ("
+            + ", ".join(missing_tools)
+            + "). Using PyInstaller default macOS icon."
+        )
+        return None
+
+    iconset_dir = Path("build/icon.iconset")
+    if iconset_dir.exists():
+        shutil.rmtree(iconset_dir)
+    iconset_dir.mkdir(parents=True, exist_ok=True)
+
+    icon_sizes = [
+        ("icon_16x16.png", 16),
+        ("icon_16x16@2x.png", 32),
+        ("icon_32x32.png", 32),
+        ("icon_32x32@2x.png", 64),
+        ("icon_128x128.png", 128),
+        ("icon_128x128@2x.png", 256),
+        ("icon_256x256.png", 256),
+        ("icon_256x256@2x.png", 512),
+        ("icon_512x512.png", 512),
+        ("icon_512x512@2x.png", 1024),
+    ]
+
+    for filename, size in icon_sizes:
+        output_path = iconset_dir / filename
+        if not run_command(
+            [
+                "rsvg-convert",
+                "-w",
+                str(size),
+                "-h",
+                str(size),
+                str(MACOS_SVG_ICON_PATH),
+                "-o",
+                str(output_path),
+            ],
+            "Warning: failed to render macOS icon PNG. Using PyInstaller default macOS icon:",
+        ):
+            return None
+
+    if not run_command(
+        ["iconutil", "-c", "icns", str(iconset_dir), "-o", str(MACOS_ICNS_ICON_PATH)],
+        "Warning: failed to build .icns icon. Using PyInstaller default macOS icon:",
+    ):
+        return None
+
+    print(f"Prepared macOS app icon: {MACOS_ICNS_ICON_PATH}")
+    return str(MACOS_ICNS_ICON_PATH)
+
+
+def prepare_windows_icon_ico() -> str | None:
+    """Return custom Windows .ico icon path when available."""
+    if platform.system() != "Windows":
+        return None
+
+    if WINDOWS_ICO_ICON_PATH.exists():
+        return str(WINDOWS_ICO_ICON_PATH)
+
+    print(
+        f"Warning: {WINDOWS_ICO_ICON_PATH} not found. "
+        "Using PyInstaller default Windows icon."
+    )
+    return None
+
+
 def create_spec_file():
     """Create optimized PyInstaller spec file for minimal size."""
     spec_content = """# -*- mode: python ; coding: utf-8 -*-
@@ -166,6 +269,7 @@ def create_spec_file():
 import platform
 
 block_cipher = None
+app_icon = 'assets/icon.ico' if platform.system() == 'Windows' else 'assets/icon.icns'
 
 # Exclude large unnecessary modules to reduce size (基于import分析结果)
 EXCLUDED_MODULES = [
@@ -230,7 +334,7 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=None,
+    icon=app_icon,
 )
 
 # Create macOS .app package
@@ -238,7 +342,7 @@ if platform.system() == 'Darwin':
     app = BUNDLE(
         exe,
         name='cotcher.app',
-        icon=None,
+        icon='assets/icon.icns',
         bundle_identifier='com.cotcher.app',
         info_plist={
             'CFBundleName': 'Cotcher',
@@ -375,7 +479,17 @@ def build_executable():
 
     # Platform-specific options
     if platform.system() == "Darwin":
+        macos_icon_path = prepare_macos_icon_icns()
         cmd = [*base_cmd, "--osx-bundle-identifier=com.cotcher.app"]
+        if macos_icon_path:
+            cmd.append(f"--icon={macos_icon_path}")
+    elif platform.system() == "Windows":
+        windows_icon_path = prepare_windows_icon_ico()
+        cmd = (
+            [*base_cmd, f"--icon={windows_icon_path}"]
+            if windows_icon_path
+            else base_cmd
+        )
     else:
         cmd = base_cmd
 

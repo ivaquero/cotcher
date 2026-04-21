@@ -3,10 +3,14 @@
 
 import os
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+
+AUTHOR_SIGNATURE = "Yáng Xīnbīn"
+AUTHOR_COPYRIGHT = f"© {AUTHOR_SIGNATURE}"
 
 
 def clean_build_files():
@@ -236,6 +240,8 @@ if platform.system() == 'Darwin':
             'CFBundleIdentifier': 'com.cotcher.app',
             'NSHighResolutionCapable': 'True',
             'LSUIElement': 'False',  # Show in dock
+            'CotcherAuthorSignature': 'Yáng Xīnbīn',
+            'NSHumanReadableCopyright': '© Yáng Xīnbīn',
         },
     )
 """
@@ -245,12 +251,33 @@ if platform.system() == 'Darwin':
     print("Created: cotcher.spec")
 
 
+def embed_author_signature_in_artifacts():
+    """Embed author signature into compiled artifacts metadata."""
+    app_plist_path = Path("dist/cotcher.app/Contents/Info.plist")
+    if not app_plist_path.exists():
+        return
+
+    try:
+        with app_plist_path.open("rb") as plist_file:
+            plist_data = plistlib.load(plist_file)
+
+        plist_data["CotcherAuthorSignature"] = AUTHOR_SIGNATURE
+        plist_data["NSHumanReadableCopyright"] = AUTHOR_COPYRIGHT
+
+        with app_plist_path.open("wb") as plist_file:
+            plistlib.dump(plist_data, plist_file, sort_keys=False)
+
+        print(f"Embedded author signature into: {app_plist_path}")
+    except Exception as error:
+        print(f"Warning: failed to embed author signature: {error!s}")
+
+
 def build_executable():
     """Build executable file with size optimization."""
     print("Starting build executable...")
 
     # Base PyInstaller command with optimization flags
-    data_separator = ';' if platform.system() == "Windows" else ':'
+    data_separator = ";" if platform.system() == "Windows" else ":"
 
     base_cmd = [
         sys.executable,
@@ -282,6 +309,8 @@ def build_executable():
         return False
 
     print("Build successful!")
+
+    embed_author_signature_in_artifacts()
 
     # Clean unnecessary files to reduce size
     clean_unnecessary_files()

@@ -19,7 +19,14 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QIcon, QTextCharFormat, QTextCursor
+from PySide6.QtGui import (
+    QColor,
+    QFont,
+    QGuiApplication,
+    QIcon,
+    QTextCharFormat,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
@@ -943,7 +950,7 @@ class ClipboardMonitor(QObject):
             return False
 
         if suppress_next_detect:
-            window_seconds = max(1.0, self.monitor_interval / 1000.0 + 0.2)
+            window_seconds = max(1.0, self.monitor_interval / 1_000.0 + 0.2)
             self.suppressed_text = text
             self.suppressed_until = time.monotonic() + window_seconds
 
@@ -989,8 +996,9 @@ class MainWindow(QMainWindow):
     def init_ui(self):
         """初始化UI - 分区布局."""
         self.setWindowTitle("Cotcher - Text Matcher")
-        self.setGeometry(100, 100, 720, 760)
-        self.setMinimumSize(420, 560)
+        self.setGeometry(100, 100, 500, 750)
+        self.setMinimumSize(380, 550)
+        self.move_to_desktop_right()
 
         # 创建中央部件
         central_widget = QWidget()
@@ -1047,7 +1055,7 @@ class MainWindow(QMainWindow):
         params_layout.addWidget(build_spin_group("Timeout:", self.time_spinbox))
 
         self.chunk_size_spinbox = QSpinBox()
-        self.chunk_size_spinbox.setRange(50, 2000)
+        self.chunk_size_spinbox.setRange(50, 2_000)
         self.chunk_size_spinbox.setValue(self.chunk_size)
         self.chunk_size_spinbox.setSingleStep(50)
         self.chunk_size_spinbox.valueChanged.connect(self.on_chunk_size_changed)
@@ -1173,6 +1181,21 @@ class MainWindow(QMainWindow):
         status_bar_layout.addWidget(self.clipboard_state_label, 0)
 
         main_layout.addLayout(status_bar_layout)
+
+    def move_to_desktop_right(self):
+        """Place initial window position on the right side of the desktop."""
+        screen = QGuiApplication.primaryScreen()
+        if screen is None:
+            return
+
+        available_rect = screen.availableGeometry()
+        right_margin = 24
+        x = available_rect.right() - self.width() - right_margin
+        y = available_rect.top() + max(
+            0,
+            (available_rect.height() - self.height()) // 2,
+        )
+        self.move(max(available_rect.left(), x), y)
 
     def update_clipboard_state_label(self):
         """Update clipboard monitor status indicator."""

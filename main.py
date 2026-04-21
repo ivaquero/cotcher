@@ -4,6 +4,7 @@
 import heapq
 import os
 import re
+import subprocess
 import sys
 import time
 from dataclasses import dataclass
@@ -972,6 +973,7 @@ class MainWindow(QMainWindow):
         self.time_threshold = 20.0
         self.chunk_size = 200
         self.candidate_window_width_percent = 100
+        self.auto_paste_enabled = False
 
         # 初始化设置
         self.settings = QSettings("Cotcher", "TextMatcher")
@@ -1086,6 +1088,11 @@ class MainWindow(QMainWindow):
         self.always_on_top_checkbox.setChecked(True)
         self.always_on_top_checkbox.stateChanged.connect(self.on_always_on_top_changed)
         params_layout.addWidget(self.always_on_top_checkbox)
+
+        self.auto_paste_checkbox = QCheckBox("Auto paste")
+        self.auto_paste_checkbox.setChecked(False)
+        self.auto_paste_checkbox.stateChanged.connect(self.on_auto_paste_changed)
+        params_layout.addWidget(self.auto_paste_checkbox)
         main_layout.addWidget(params_widget)
 
         # 中部区域：可拖拽分割，上方输入，下方结果
@@ -1293,6 +1300,45 @@ class MainWindow(QMainWindow):
             )
         self.show()  # 重新显示窗口以应用更改
 
+    def on_auto_paste_changed(self, state):
+        """自动粘贴开关改变."""
+        self.auto_paste_enabled = state == int(Qt.CheckState.Checked)
+
+    def auto_paste_clipboard(self) -> bool:
+        """Trigger paste shortcut in the current active app."""
+        try:
+            if sys.platform == "darwin":
+                result = subprocess.run(
+                    [
+                        "/usr/bin/osascript",
+                        "-e",
+                        'tell application "System Events" to keystroke "v" '
+                        "using command down",
+                    ],
+                    capture_output=True,
+                    text=True,
+                )
+                return result.returncode == 0
+
+            if sys.platform.startswith("win"):
+                # Avoid launching PowerShell; use Win32 key events directly.
+                import ctypes
+
+                vk_control = 0x11
+                vk_v = 0x56
+                keyeventf_keyup = 0x0002
+                user32 = ctypes.windll.user32
+                user32.keybd_event(vk_control, 0, 0, 0)
+                user32.keybd_event(vk_v, 0, 0, 0)
+                user32.keybd_event(vk_v, 0, keyeventf_keyup, 0)
+                user32.keybd_event(vk_control, 0, keyeventf_keyup, 0)
+                return True
+        except Exception as error:
+            print(f"Auto paste failed: {error!s}")
+            return False
+
+        return False
+
     def on_clipboard_text(self, text):
         """剪切板文本检测."""
         self.text_b_edit.setPlainText(text)
@@ -1348,9 +1394,26 @@ class MainWindow(QMainWindow):
                 # text_c 不为空时自动复制（并抑制自复制回灌为下一次 text_b）
                 if best_match:
                     self.copy_text_c_to_clipboard(best_match)
-                    self.status_label.setText(
-                        f"Status: Match successful! Auto-copied to clipboard. Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
-                    )
+                    if self.auto_paste_enabled:
+                        pasted = self.auto_paste_clipboard()
+                        if pasted:
+                            self.status_label.setText(
+                                "Status: Match successful! Auto-copied and "
+                                f"auto-pasted. Similarity: {similarity:.3f}, "
+                                f"Time: {search_time:.3f}s"
+                            )
+                        else:
+                            self.status_label.setText(
+                                "Status: Match successful! Auto-copied; "
+                                "auto-paste failed/unsupported. "
+                                f"Similarity: {similarity:.3f}, "
+                                f"Time: {search_time:.3f}s"
+                            )
+                    else:
+                        self.status_label.setText(
+                            "Status: Match successful! Auto-copied to clipboard. "
+                            f"Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
+                        )
 
             else:
                 self.result_text_edit.setPlainText(

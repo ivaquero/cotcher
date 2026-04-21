@@ -12,6 +12,14 @@ from pathlib import Path
 AUTHOR_SIGNATURE = "Yáng Xīnbīn"
 AUTHOR_COPYRIGHT = f"© {AUTHOR_SIGNATURE}"
 
+WINDOWS_SIGN_ENABLED_ENV = "COTCHER_WINDOWS_SIGN"
+WINDOWS_SIGNTOOL_ENV = "WINDOWS_SIGNTOOL_PATH"
+WINDOWS_CERT_FILE_ENV = "WINDOWS_SIGN_CERT_FILE"
+WINDOWS_CERT_PASSWORD_ENV = "WINDOWS_SIGN_CERT_PASSWORD"
+WINDOWS_CERT_SHA1_ENV = "WINDOWS_SIGN_CERT_SHA1"
+WINDOWS_TIMESTAMP_URL_ENV = "WINDOWS_SIGN_TIMESTAMP_URL"
+DEFAULT_TIMESTAMP_URL = "http://timestamp.digicert.com"
+
 
 def clean_build_files():
     """Clean build files."""
@@ -272,6 +280,76 @@ def embed_author_signature_in_artifacts():
         print(f"Warning: failed to embed author signature: {error!s}")
 
 
+def _is_windows_sign_enabled() -> bool:
+    """Whether Windows Authenticode signing is explicitly enabled."""
+    value = os.getenv(WINDOWS_SIGN_ENABLED_ENV, "").strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
+def sign_windows_executable() -> bool:
+    """Sign dist/cotcher.exe with signtool when signing is enabled."""
+    if platform.system() != "Windows":
+        return True
+
+    if not _is_windows_sign_enabled():
+        print(
+            f"Skipping Windows code signing (set {WINDOWS_SIGN_ENABLED_ENV}=1 to enable)."
+        )
+        return True
+
+    exe_path = Path("dist/cotcher.exe")
+    if not exe_path.exists():
+        print(f"Error: executable to sign not found: {exe_path}")
+        return False
+
+    signtool = os.getenv(WINDOWS_SIGNTOOL_ENV, "").strip() or "signtool"
+
+    cert_file = os.getenv(WINDOWS_CERT_FILE_ENV, "").strip()
+    cert_sha1 = os.getenv(WINDOWS_CERT_SHA1_ENV, "").strip()
+    cert_password = os.getenv(WINDOWS_CERT_PASSWORD_ENV, "")
+    timestamp_url = os.getenv(WINDOWS_TIMESTAMP_URL_ENV, "").strip()
+    timestamp_url = timestamp_url or DEFAULT_TIMESTAMP_URL
+
+    if not cert_file and not cert_sha1:
+        print(
+            "Error: signing enabled but no certificate provided. "
+            f"Set {WINDOWS_CERT_FILE_ENV} or {WINDOWS_CERT_SHA1_ENV}."
+        )
+        return False
+
+    cmd = [signtool, "sign", "/fd", "SHA256", "/td", "SHA256"]
+
+    if cert_file:
+        cmd.extend(["/f", cert_file])
+        if cert_password:
+            cmd.extend(["/p", cert_password])
+    else:
+        cmd.extend(["/sha1", cert_sha1])
+
+    if timestamp_url:
+        cmd.extend(["/tr", timestamp_url])
+
+    cmd.append(str(exe_path))
+
+    print(f"Signing Windows executable: {exe_path}")
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
+    except OSError as error:
+        print(f"Windows signing failed: {error!s}")
+        return False
+
+    if result.returncode != 0:
+        print("Windows signing failed:")
+        if result.stdout:
+            print(result.stdout)
+        if result.stderr:
+            print(result.stderr)
+        return False
+
+    print("Windows executable signed successfully.")
+    return True
+
+
 def build_executable():
     """Build executable file with size optimization."""
     print("Starting build executable...")
@@ -311,6 +389,9 @@ def build_executable():
     print("Build successful!")
 
     embed_author_signature_in_artifacts()
+
+    if not sign_windows_executable():
+        return False
 
     # Clean unnecessary files to reduce size
     clean_unnecessary_files()

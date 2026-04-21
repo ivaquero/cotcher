@@ -57,3 +57,26 @@ uv pip install -e .
 ```bash
 python main.py
 ```
+
+## Windows 数字签名（signtool）
+
+构建脚本支持在 Windows 下用 `signtool` 对 `dist/cotcher.exe` 做 Authenticode 签名。
+
+1. 启用签名开关：`COTCHER_WINDOWS_SIGN=1`
+2. 指定证书（两种方式任选其一）
+   - 证书文件：`WINDOWS_SIGN_CERT_FILE`（可选密码：`WINDOWS_SIGN_CERT_PASSWORD`）
+   - 证书指纹：`WINDOWS_SIGN_CERT_SHA1`
+3. 可选：`WINDOWS_SIGNTOOL_PATH`（默认使用 `signtool`）
+4. 可选：`WINDOWS_SIGN_TIMESTAMP_URL`（默认 `http://timestamp.digicert.com`）
+
+PowerShell 示例：
+
+```powershell
+$env:COTCHER_WINDOWS_SIGN = "1"
+$env:WINDOWS_SIGN_CERT_FILE = "C:\cert\cotcher.pfx"
+$env:WINDOWS_SIGN_CERT_PASSWORD = "your-password"
+python .\build.py
+```
+
+签名失败时，构建会直接失败并输出 `signtool` 错误信息。
+

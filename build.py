@@ -16,8 +16,6 @@ BASE_DIR = Path(__file__).resolve().parent
 MACOS_SVG_ICON_PATH = BASE_DIR / "assets" / "icon.svg"
 MACOS_ICNS_ICON_PATH = BASE_DIR / "assets" / "icon.icns"
 WINDOWS_ICO_ICON_PATH = BASE_DIR / "assets" / "icon.ico"
-WINDOWS_DIST_DIR = Path("dist/cotcher")
-WINDOWS_EXE_PATH = WINDOWS_DIST_DIR / "cotcher.exe"
 
 WINDOWS_SIGN_ENABLED_ENV = "COTCHER_WINDOWS_SIGN"
 WINDOWS_SIGNTOOL_ENV = "WINDOWS_SIGNTOOL_PATH"
@@ -404,7 +402,7 @@ def sign_windows_executable() -> bool:
         )
         return True
 
-    exe_path = WINDOWS_EXE_PATH
+    exe_path = Path("dist/cotcher.exe")
     if not exe_path.exists():
         print(f"Error: executable to sign not found: {exe_path}")
         return False
@@ -463,7 +461,6 @@ def build_executable():
 
     # Base PyInstaller command with optimization flags
     data_separator = ";" if platform.system() == "Windows" else ":"
-    package_mode = "--onedir" if platform.system() == "Windows" else "--onefile"
 
     base_cmd = [
         sys.executable,
@@ -472,7 +469,7 @@ def build_executable():
         "main.py",
         "--name=cotcher",
         "--windowed",
-        package_mode,
+        "--onefile",
         "--clean",
         "--noconfirm",
         "--strip",  # Strip debug symbols
@@ -538,14 +535,14 @@ def create_windows_package():
     """Create Windows ZIP package."""
     print("Creating Windows ZIP package...")
 
-    # Check for Windows executable inside the onedir package.
-    exe_file = WINDOWS_EXE_PATH
+    # Check for Windows executable (with .exe extension)
+    exe_file = Path("dist/cotcher.exe")
     if exe_file.exists():
-        # Create ZIP file containing the executable and runtime DLLs.
-        shutil.make_archive("cotcher-windows", "zip", WINDOWS_DIST_DIR, ".")
+        # Create ZIP file containing the executable
+        shutil.make_archive("cotcher-windows", "zip", "dist")
         print("Created: cotcher-windows.zip")
     else:
-        print(f"Error: {exe_file} does not exist")
+        print("Error: dist/cotcher.exe does not exist")
         return
 
 

@@ -1,48 +1,30 @@
-# 忽略文件
-__pycache__/
-*.pyc
-*.pyo
-*.pyd
-.Python
-*.so
-*.egg
-*.egg-info/
-dist/
-build/
-*.egg-info/
-
-# 虚拟环境
-.venv/
-venv/
-env/
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
-
-# 操作系统
 .DS_Store
 Thumbs.db
 
-# 打包文件
-*.spec
-*.exe
-*.app/
-main_dist/
-
-# 日志
-.ruff_cache
+.vscode/
+__pycache__/
 .python-version
-*.log
+.ruff_cache
+.venv/
 *.lock
+*.log
+*.pyc
+*.pyd
+*.pyo
+*.so
+*.swo
+*.swp
 *.txt
-!requirements.txt
 
-# 发布文件
+*.app/
 *.dmg
 *.exe
-*.zip
+*.spec
 *.tar.gz
+*.zip
+
+build/
+dist/
+env/
+venv/
+main_dist/

@@ -34,44 +34,28 @@ line-ending = "lf"
 
 [tool.ruff.lint]
 extend-select = [
-  "E",
-  "W",
-  "F",
-  "B",
-  "C4",
-  "EM",
-  "FA",
-  "G",
-  "INT",
-  "PIE",
-  "PT",
-  "PYI",
-  "Q",
-  "RET",
-  "RSE",
-  "SLOT",
-  "T10",
-  "YTT",
   "DTZ",
+  "E",
+  "F",
   "I",
   "ISC",
+  "NPY",
   "PERF",
   "RUF",
   "S",
   "SIM",
   "TID",
-  "UP"
+  "UP",
+  "W",
 ]
 fixable = ["ALL"]
 ignore = [
-  "EM101",
-  "EM102",
-  "ISC001",
-  "E501",
   "RUF001",
   "RUF002",
   "RUF003",
-  "S110"
+  "S101",
+  "S310",
+  "S603",
 ]
 
 [tool.ruff.lint.pydocstyle]

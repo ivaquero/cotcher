@@ -14,8 +14,10 @@ from PySide6.QtCore import (
     QObject,
     QPoint,
     QRect,
+    QRunnable,
     QSettings,
     QSize,
+    QThreadPool,
     QTimer,
     Qt,
     Signal,
@@ -941,6 +943,93 @@ class TextMatcher:
         )
 
 
+@dataclass(frozen=True)
+class MatchOutcome:
+    """Everything the window needs after one matching run."""
+
+    text_b: str
+    match: str
+    similarity: float
+    elapsed: float
+    window_report: str
+
+
+def run_match(
+    text_a: str,
+    text_b: str,
+    similarity_threshold: float,
+    time_threshold: float,
+    chunk_size: int,
+    window_width_scale: float,
+) -> MatchOutcome:
+    """Run one match and package the result; safe to call off the GUI thread."""
+    matcher = TextMatcher(
+        text_a,
+        similarity_threshold,
+        time_threshold,
+        chunk_size,
+        window_width_scale,
+    )
+    best_match, similarity, _, elapsed = matcher.find_best_match(text_b)
+    return MatchOutcome(
+        text_b=text_b,
+        match=best_match.lstrip(" "),
+        similarity=similarity,
+        elapsed=elapsed,
+        window_report=matcher.get_last_window_report(),
+    )
+
+
+class MatchSignals(QObject):
+    """Signal carrier for MatchTask, which cannot own signals as a QRunnable.
+
+    Deliberately left unparented: a run in flight outlives the window, and
+    emitting from a destroyed Qt object is fatal while emitting from a live one
+    with no receivers is harmless.
+    """
+
+    finished = Signal(object)
+
+
+class MatchTask(QRunnable):
+    """One matching run, executed on the window's thread pool."""
+
+    def __init__(
+        self,
+        signals: MatchSignals,
+        text_a: str,
+        text_b: str,
+        similarity_threshold: float,
+        time_threshold: float,
+        chunk_size: int,
+        window_width_scale: float,
+    ):
+        super().__init__()
+        self.signals = signals
+        self.text_a = text_a
+        self.text_b = text_b
+        self.similarity_threshold = similarity_threshold
+        self.time_threshold = time_threshold
+        self.chunk_size = chunk_size
+        self.window_width_scale = window_width_scale
+
+    def run(self):
+        """Compute the match and report back; never touch widgets in here."""
+        outcome: object
+        try:
+            outcome = run_match(
+                self.text_a,
+                self.text_b,
+                self.similarity_threshold,
+                self.time_threshold,
+                self.chunk_size,
+                self.window_width_scale,
+            )
+        except Exception as error:  # noqa: BLE001 - raised again on the GUI thread
+            outcome = error
+        self.signals.finished.emit(outcome)
+
+
 class ClipboardMonitor(QObject):
     """Clipboard monitor (polled on the main thread to avoid cross-thread GUI)."""
 
@@ -1055,6 +1144,18 @@ class MainWindow(QMainWindow):
         self.match_debounce_timer.setSingleShot(True)
         self.match_debounce_timer.setInterval(self.config["runtime"]["match_debounce"])
         self.match_debounce_timer.timeout.connect(self.delayed_match)
+
+        # One match at a time, off the GUI thread: a long text B used to freeze
+        # the window for seconds. A request arriving mid-run replaces the pending
+        # one, so a burst of edits costs a single extra pass instead of a backlog.
+        self.match_pool = QThreadPool(self)
+        self.match_pool.setMaxThreadCount(1)
+        self.match_signals = MatchSignals()
+        self.match_signals.finished.connect(self.on_match_finished)
+        self.match_task: MatchTask | None = None
+        self.match_in_flight = False
+        self.pending_text_b: str | None = None
+        self.shutting_down = False
 
         self.init_ui()
         self.apply_always_on_top(self.always_on_top_enabled)
@@ -1464,21 +1565,55 @@ class MainWindow(QMainWindow):
         self.perform_match(text_b)
 
     def perform_match(self, text_b: str):
-        """Run the match."""
-        try:
-            # Build the matcher
-            matcher = TextMatcher(
-                self.text_a_content,
-                self.similarity_threshold,
-                self.time_threshold,
-                self.chunk_size,
-                self.candidate_window_width_percent / 100.0,
-            )
+        """Request a match, keeping only the newest request while one is running."""
+        if self.match_in_flight:
+            self.pending_text_b = text_b
+            return
+        self.start_match(text_b)
 
-            # Find the best match
-            best_match, similarity, _, search_time = matcher.find_best_match(text_b)
-            best_match = best_match.lstrip(" ")
-            window_report = matcher.get_last_window_report()
+    def start_match(self, text_b: str):
+        """Hand one match to the thread pool so the window stays responsive."""
+        self.match_in_flight = True
+        self.status_label.setText("Status: Matching...")
+        task = MatchTask(
+            self.match_signals,
+            self.text_a_content,
+            text_b,
+            self.similarity_threshold,
+            self.time_threshold,
+            self.chunk_size,
+            self.candidate_window_width_percent / 100.0,
+        )
+        # Keep the task referenced until the pool is done with it
+        self.match_task = task
+        self.match_pool.start(task)
+
+    def on_match_finished(self, outcome: object):
+        """Render a finished match; stale results are dropped for the newer one."""
+        self.match_in_flight = False
+        if self.shutting_down:
+            return
+
+        pending = self.pending_text_b
+        self.pending_text_b = None
+        if pending is not None:
+            # A newer text B arrived while this one ran; it supersedes the result
+            self.start_match(pending)
+            return
+
+        if not isinstance(outcome, MatchOutcome):
+            QMessageBox.critical(self, "错误", f"匹配过程中出现错误:\n{outcome!s}")
+            self.status_label.setText("Status: Match failed")
+            return
+
+        self.apply_match_outcome(outcome)
+
+    def apply_match_outcome(self, outcome: MatchOutcome):
+        """Show a match result and drive auto-copy / auto-paste on the GUI thread."""
+        try:
+            best_match = outcome.match
+            similarity = outcome.similarity
+            search_time = outcome.elapsed
 
             if similarity >= self.similarity_threshold:
                 # Show the result
@@ -1489,7 +1624,7 @@ class MainWindow(QMainWindow):
                 )
 
                 # Highlight the shared parts
-                self.highlight_common_parts(text_b, best_match)
+                self.highlight_common_parts(outcome.text_b, best_match)
 
                 # Auto-copy when text C is non-empty (suppress the echo as next text B)
                 if best_match:
@@ -1525,9 +1660,9 @@ class MainWindow(QMainWindow):
                     f"Time: {search_time:.3f}s"
                 )
 
-            if window_report:
+            if outcome.window_report:
                 self.status_label.setText(
-                    f"{self.status_label.text()} | {window_report}"
+                    f"{self.status_label.text()} | {outcome.window_report}"
                 )
 
         except Exception as e:  # noqa: BLE001 - GUI boundary guard keeps the UI alive
@@ -1613,6 +1748,14 @@ class MainWindow(QMainWindow):
         # Stop the clipboard monitor
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.stop()
+
+        # Detach the result slot and drain the pool before the widgets go away.
+        # A run in flight blocks here, but only for as long as its own timeout,
+        # which is what the frozen window used to cost anyway.
+        self.shutting_down = True
+        self.match_signals.finished.disconnect()
+        self.match_pool.clear()
+        self.match_pool.waitForDone()
         event.accept()
 
 

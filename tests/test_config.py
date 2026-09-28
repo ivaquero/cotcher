@@ -136,6 +136,66 @@ class LoadAppConfigTests(unittest.TestCase):
         self.assertEqual(loaded["window"]["width"], 300)
         self.assertEqual(loaded["window"]["min_width"], 300)
 
+    def test_minimum_height_never_exceeds_the_window(self):
+        # Folding min_height into height is not a clamp, so it logs nothing
+        loaded, log = self.load("[window]\nheight = 300\nmin_height = 900\n")
+        self.assertEqual(loaded["window"]["height"], 300)
+        self.assertEqual(loaded["window"]["min_height"], 300)
+        self.assertEqual(log, "")
+
+    def test_time_threshold_is_clamped_to_its_range(self):
+        for raw, expected in ((0, 1.0), (999, 60.0)):
+            with self.subTest(raw=raw):
+                loaded, log = self.load(f"[matcher]\ntime_threshold = {raw}\n")
+                self.assertEqual(loaded["matcher"]["time_threshold"], expected)
+                self.assertIn("out of", log)
+
+    def test_candidate_window_width_percent_is_clamped_to_its_range(self):
+        for raw, expected in ((10, 50), (500, 200)):
+            with self.subTest(raw=raw):
+                loaded, log = self.load(
+                    f"[matcher]\ncandidate_window_width_percent = {raw}\n"
+                )
+                self.assertEqual(
+                    loaded["matcher"]["candidate_window_width_percent"], expected
+                )
+                self.assertIn("out of", log)
+
+    def test_right_margin_is_clamped_to_its_range(self):
+        for raw, expected in ((-5, 0), (9999, 500)):
+            with self.subTest(raw=raw):
+                loaded, log = self.load(f"[window]\nright_margin = {raw}\n")
+                self.assertEqual(loaded["window"]["right_margin"], expected)
+                self.assertIn("out of", log)
+
+    def test_window_width_and_height_are_clamped_to_their_range(self):
+        loaded, log = self.load("[window]\nwidth = 50\nheight = 99999\n")
+        self.assertEqual(loaded["window"]["width"], 200)
+        self.assertEqual(loaded["window"]["height"], 10_000)
+        self.assertIn("out of", log)
+
+    def test_runtime_intervals_are_clamped_to_their_range(self):
+        for raw, key, expected in (
+            (1, "clipboard_poll_interval", 50),
+            (0, "match_debounce", 1),
+            (99999, "match_debounce", 60_000),
+        ):
+            with self.subTest(key=key, raw=raw):
+                loaded, log = self.load(f"[runtime]\n{key} = {raw}\n")
+                self.assertEqual(loaded["runtime"][key], expected)
+                self.assertIn("out of", log)
+
+    def test_in_range_values_are_kept_verbatim(self):
+        # Clamping must leave a legal value untouched and stay silent about it
+        loaded, log = self.load(
+            "[matcher]\nsimilarity_threshold = 0.5\ntime_threshold = 45\n"
+            "[runtime]\nmatch_debounce = 250\n"
+        )
+        self.assertEqual(loaded["matcher"]["similarity_threshold"], 0.5)
+        self.assertEqual(loaded["matcher"]["time_threshold"], 45.0)
+        self.assertEqual(loaded["runtime"]["match_debounce"], 250)
+        self.assertEqual(log, "")
+
     def test_chunk_size_below_range_is_clamped(self):
         loaded, log = self.load("[matcher]\nchunk_size = 0\n")
         self.assertEqual(loaded["matcher"]["chunk_size"], 50)
@@ -156,6 +216,10 @@ class ShippedConfigTests(unittest.TestCase):
     """The shipped config.toml must stay in sync with DEFAULT_APP_CONFIG."""
 
     def test_real_config_file_reproduces_the_built_in_defaults(self):
+        # Pin the precondition first: with no shipped file the comparison below
+        # would still compare defaults against defaults, so state the intent.
+        with mock.patch.object(sys, "frozen", False, create=True):
+            self.assertTrue(config.config_file_path().is_file())
         buffer = io.StringIO()
         with (
             mock.patch.object(sys, "frozen", False, create=True),

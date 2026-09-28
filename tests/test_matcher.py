@@ -78,7 +78,10 @@ class ChunkWalkMatrixTests(unittest.TestCase):
     """Every position x chunk size combination must find the target."""
 
     POSITIONS = (5, 50, 95)
-    CHUNK_SIZES = (60, 100, 150, 200, 300, 400, 500)
+    # TARGET is 184 characters long, so every entry stays below it on purpose: at
+    # or above that length the matcher takes the single-block path, and a matrix
+    # full of those would stop covering the chunk walk it exists to test.
+    CHUNK_SIZES = (50, 80, 120, 150)
 
     def test_target_is_found_at_every_position_and_chunk_size(self):
         documents = {percent: build_document(percent) for percent in self.POSITIONS}
@@ -90,10 +93,13 @@ class ChunkWalkMatrixTests(unittest.TestCase):
                     self.assertGreaterEqual(similarity, THRESHOLD)
                     self.assertIn(TARGET, match)
                     self.assertGreater(position, -1)
+                    # chunk_count > 1 is the only observable proof that the walk
+                    # actually chunked; it must never quietly fall back
+                    self.assertIn(", chunks:", matcher.get_last_window_report())
 
     def test_chunked_and_single_block_agree_on_the_same_text(self):
         # A text B shorter than the chunk size must take the single-block path
-        for chunk_size in (150, 200, 500):
+        for chunk_size in (200, 300, 500):
             with self.subTest(chunk_size=chunk_size):
                 document = build_document(50)
                 matcher = make_matcher(document, chunk_size)

@@ -26,6 +26,8 @@ WINDOWS_CERT_SHA1_ENV = "WINDOWS_SIGN_CERT_SHA1"
 WINDOWS_TIMESTAMP_URL_ENV = "WINDOWS_SIGN_TIMESTAMP_URL"
 DEFAULT_TIMESTAMP_URL = "http://timestamp.digicert.com"
 
+DIST_CLEAN_ENABLED_ENV = "COTCHER_CLEAN_DIST"
+
 
 def clean_build_files():
     """Remove previous build artifacts."""
@@ -113,52 +115,68 @@ def analyze_dist_size():
         print(f"- Found {len(unnecessary_files)} potentially unnecessary files")
 
 
+def _is_dist_cleanup_enabled() -> bool:
+    """Whether removing leftover dist files is explicitly enabled."""
+    value = os.getenv(DIST_CLEAN_ENABLED_ENV, "").strip().lower()
+    return value in {"1", "true", "yes", "on"}
+
+
 def clean_unnecessary_files():
-    """Strip unnecessary files from dist to shrink the output."""
+    """Report leftover files in dist, removing them only when told to.
+
+    Matching filenames by pattern is unsafe for frozen output: a ``--onedir``
+    bundle keeps ``*.pyd`` / ``*.so`` / ``*.dylib`` next to the executable, so
+    deleting them breaks the product while the build still reports success. The
+    pass is a dry run unless COTCHER_CLEAN_DIST is set, and it only targets
+    leftovers that are never loaded at runtime.
+    """
     if not os.path.exists("dist"):
         return
 
-    # Files and glob patterns to remove
+    # Never-loaded leftovers. Extension modules and shared libraries are
+    # deliberately absent: one-file builds pack them into the archive, and
+    # one-dir builds need them on disk next to the executable.
     patterns_to_remove = [
         "__pycache__",
         "*.dist-info",
-        "*.dSYM",
-        "*.dylib",
         "*.egg-info",
-        "*.egg",
+        "*.dSYM",
         "*.pdb",
         "*.pyc",
-        "*.pyd",
         "*.pyo",
-        "*.so",
-        "*demo*",
-        "*doc*",
-        "*example*",
-        "*test*",
     ]
+    targets = [
+        path for pattern in patterns_to_remove for path in Path("dist").rglob(pattern)
+    ]
+    if not targets:
+        return
+
+    if not _is_dist_cleanup_enabled():
+        print(f"Found {len(targets)} unnecessary files in dist (report only)")
+        for path in targets:
+            print(f"  would remove: {path}")
+        print(f"Set {DIST_CLEAN_ENABLED_ENV}=1 to remove them")
+        return
 
     removed_count = 0
     total_size_removed = 0
 
-    for pattern in patterns_to_remove:
-        for file_path in Path("dist").rglob(pattern):
-            try:
-                file_size = 0
-                if file_path.is_file():
-                    file_size = file_path.stat().st_size
-                    file_path.unlink()
-                    removed_count += 1
-                    total_size_removed += file_size
-                elif file_path.is_dir():
-                    # Add up the directory size before removing it
-                    for sub_path in file_path.rglob("*"):
-                        if sub_path.is_file():
-                            total_size_removed += sub_path.stat().st_size
-                    shutil.rmtree(file_path)
-                    removed_count += 1
-            except OSError:
-                # Skip files that cannot be removed
-                continue
+    for file_path in targets:
+        try:
+            if file_path.is_file():
+                total_size_removed += file_path.stat().st_size
+                file_path.unlink()
+                removed_count += 1
+            elif file_path.is_dir():
+                # Add up the directory size before removing it
+                for sub_path in file_path.rglob("*"):
+                    if sub_path.is_file():
+                        total_size_removed += sub_path.stat().st_size
+                shutil.rmtree(file_path)
+                removed_count += 1
+        except OSError:
+            # Skip files that cannot be removed
+            continue
 
     if removed_count > 0:
         size_mb = total_size_removed / (1024 * 1024)

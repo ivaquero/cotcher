@@ -75,6 +75,13 @@ flowchart TD
 - 分块分支仅在文本B长度超过 Chunk 设置时启用；检索本身分为粗筛与精筛两个阶段
 - 只有相似度达标才会显示文本C并写回剪切板，Auto paste 是这之后的独立开关
 
+### 执行模型
+
+- 检索在**线程池**中执行（单线程串行），GUI 线程只负责派发请求与渲染结果，长文本B不再冻结窗口
+- 结果经信号回到 GUI 线程后统一渲染——高亮、写剪切板、注入粘贴都只在主线程发生
+- 同一时刻只跑一个匹配：运行期间到达的新文本B**只保留最新一个**，先前结果连同其副作用一并丢弃，因此连续编辑不会积压成队列
+- 关闭窗口时等待在途匹配收敛，等待上限即该次匹配自身的时间阈值
+
 ## 匹配算法
 
 ### 检索参数
@@ -214,13 +221,45 @@ uv run python main.py
 
 激活 `.venv` 后也可直接 `python main.py`。
 
+## 启动配置（config.toml）
+
+`config.toml` 是启动默认值的**唯一外部来源**，随包分发，共 13 个键。查找顺序：
+
+1. 可执行文件同级的 `config.toml`——打包后把它放在 exe 旁边即可改参数，无需重新打包
+2. 包内内置的副本（由 `build.py` 的 `--add-data=config.toml:.` 写入；onefile 下解包到临时目录，退出即删）
+3. 源码运行时的仓库根目录
+
+三级都取不到时回退到 `config.py` 内置的 `DEFAULT_APP_CONFIG`。键缺失、拼写错误或取值越界都会回退同名默认值并在控制台打印提示，不会抛异常；界面上的改动只对当前运行生效，**不会写回**本文件。
+
+| 键                             | 表      | 范围        | 默认  | 说明                                          |
+| ------------------------------ | ------- | ----------- | ----- | --------------------------------------------- |
+| similarity_threshold           | matcher | 0.01 ~ 1.00 | 0.8   | 相似度阈值，比值（界面显示百分比，0.8 = 80%） |
+| time_threshold                 | matcher | 1 ~ 60      | 20.0  | 检索超时，秒                                  |
+| chunk_size                     | matcher | 50 ~ 2000   | 200   | 文本B 分块阈值，字符                          |
+| candidate_window_width_percent | matcher | 50 ~ 200    | 100   | 候选窗口宽度系数，整数百分比；100 不缩放      |
+| auto_paste_enabled             | ui      | 布尔        | false | 启动时 Auto paste 是否勾选                    |
+| always_on_top                  | ui      | 布尔        | true  | 启动时 Always on top 是否勾选                 |
+| width                          | window  | 200 ~ 10000 | 500   | 初始窗口宽度，像素                            |
+| height                         | window  | 200 ~ 10000 | 750   | 初始窗口高度，像素                            |
+| min_width                      | window  | 100 ~ 10000 | 380   | 最小窗口宽度；大于 width 时折叠为 width       |
+| min_height                     | window  | 100 ~ 10000 | 550   | 最小窗口高度；大于 height 时折叠为 height     |
+| right_margin                   | window  | 0 ~ 500     | 24    | 窗口距屏幕右边缘的距离，像素                  |
+| clipboard_poll_interval        | runtime | 50 ~ 60000  | 500   | 剪切板轮询间隔，毫秒                          |
+| match_debounce                 | runtime | 1 ~ 60000   | 500   | 匹配防抖延迟，毫秒                            |
+
+`similarity_threshold` 用比值而非百分数：`0.8` 对应界面的 `80%`；写成 `80` 会被钳制为 `1.00`，只打印提示、不做静默换算。`min_width` / `min_height` 是折叠而非钳制：取值大于 `width` / `height` 时按后者生效。
+
+`config.toml` 与 `config.py` 的 `DEFAULT_APP_CONFIG` 是并列的两份默认值来源，必须保持同步——测试会断言二者相等。
+
 ## 打包
 
 ```bash
 uv run python build.py
 ```
 
-流程为：清理 `build/` `dist/` `__pycache__/` → PyInstaller 打包 → 注入作者签名 → 可选 Windows 代码签名 → 清理 `dist/` 冗余文件 → 输出体积分析 → 生成平台安装包。任一步骤失败即以非零码退出。
+流程为：清理 `build/` `dist/` `__pycache__/` → PyInstaller 打包 → 注入作者签名 → 可选 Windows 代码签名 → 检查 `dist/` 冗余文件 → 输出体积分析 → 生成平台安装包。任一步骤失败即以非零码退出。
+
+冗余文件检查默认**只报告不删除**：逐一列出命中的文件，删除需显式设置 `COTCHER_CLEAN_DIST=1`。按文件名模式批量删除对冻结产物不安全——`--onedir` 包的可执行文件旁边就是 `*.pyd` / `*.so` / `*.dylib`，删掉它们会损坏产物而构建仍报成功。真要瘦身请用 PyInstaller 的 `--exclude-module`。
 
 ### 产物
 
@@ -238,7 +277,8 @@ Linux 产物不由 Release 自动产出：`release.yml` 只在 Windows 与 macOS
 python -m PyInstaller main.py \
     --name=cotcher --windowed --onefile --clean --noconfirm \
     --strip --optimize=2 --noupx \
-    --add-data=assets/icon.svg:assets
+    --add-data=assets/icon.svg:assets \
+    --add-data=config.toml:.
 ```
 
 `--add-data` 的分隔符在 Windows 为 `;`，其他平台为 `:`。macOS 额外附加 `--osx-bundle-identifier=com.cotcher.app`，并在可用时附加 `--icon=<生成的 .icns>`；Windows 在 `assets/icon.ico` 存在时附加 `--icon`。
@@ -290,7 +330,7 @@ python .\build.py
 
 ## 测试
 
-配置层与分块匹配各有一份回归测试，放在 `tests/`，用标准库 `unittest`，不引入额外依赖：
+配置层、分块匹配与剪切板抑制状态机各有一份回归测试，放在 `tests/`，用标准库 `unittest`，不引入额外依赖：
 
 ```bash
 uv run python -m unittest discover -s tests -t .
@@ -301,6 +341,8 @@ uv run python -m unittest discover -s tests -t .
 ```bash
 python -m unittest tests.test_config
 ```
+
+`tests/test_clipboard.py` 覆盖自复制抑制状态机（单次消费、超时清空、内容不匹配时保持待命）与轮询间隔下限；`ClipboardMonitor` 无需 `QApplication` 即可构造，因此这一份同样不依赖 Qt 事件循环。
 
 `tests/test_matcher.py` 覆盖分块匹配的位置推进与重复内容场景，需要项目依赖。其中一项标记为 `expectedFailure`，记录了一个尚未修复的边界情形：文本A由同一条语句均匀重复时，满分窗口可能先落在尾部，把后续块挤出搜索空间。
 
@@ -316,6 +358,7 @@ cotcher/
 ├── tests/
 │   ├── __init__.py                # 包标记，unittest 发现据此递归进 tests/
 │   ├── test_config.py             # 配置层回归测试，只依赖标准库
+│   ├── test_clipboard.py          # 自复制抑制状态机回归测试，无需 QApplication
 │   └── test_matcher.py            # 分块匹配回归测试
 ├── pyproject.toml                 # 项目元数据、依赖与 ruff 配置
 ├── assets/

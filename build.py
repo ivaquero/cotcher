@@ -39,7 +39,7 @@ def clean_build_files():
 def analyze_dist_size():
     """Measure the dist directory and print size optimization hints."""
     if not os.path.exists("dist"):
-        return None
+        return
 
     print("\nAnalyzing dist directory size...")
 
@@ -105,8 +105,6 @@ def analyze_dist_size():
     ]
     if unnecessary_files:
         print(f"- Found {len(unnecessary_files)} potentially unnecessary files")
-
-    return total_size
 
 
 def clean_unnecessary_files():

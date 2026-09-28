@@ -577,7 +577,11 @@ class TextMatcher:
             elif score > candidate_heap[0][0]:
                 heapq.heapreplace(candidate_heap, (score, window_start))
 
-        starts = [item[1] for item in sorted(candidate_heap, reverse=True)]
+        # Walk candidate starts in ascending position order. Refinement keeps the
+        # highest score, so ordering only decides ties, and a tie must go to the
+        # earliest position: a later occurrence would push last_search_end_pos to
+        # the end of text A and starve the following chunk of search space.
+        starts = [item[1] for item in sorted(candidate_heap, key=lambda item: item[1])]
         return list(dict.fromkeys(starts)), False
 
     def _calculate_similarity(
@@ -876,6 +880,27 @@ class TextMatcher:
             f"refined windows: {evaluated_windows}"
         )
 
+    def _advance_search_position(
+        self,
+        search_start_pos: int,
+        best_core_end: int,
+        best_position: int,
+    ) -> None:
+        """Move the forward cursor to the end of the matched span.
+
+        The winning window core can reach past the text that actually matched, and
+        advancing by its end would skip the true position of the next chunk, so the
+        end of the recovered span caps it.
+        """
+        if best_position < 0:
+            self.last_search_end_pos = max(search_start_pos, best_core_end)
+            return
+
+        limit = best_position + 1
+        if best_core_end >= 0:
+            limit = min(limit, best_core_end)
+        self.last_search_end_pos = max(search_start_pos, limit)
+
     def _find_best_match_single(
         self,
         text_b: str,
@@ -1005,13 +1030,11 @@ class TextMatcher:
                             )
                             best_position = best_opened_end - 1
 
-                        if best_core_end >= 0:
-                            self.last_search_end_pos = max(
-                                search_start_pos,
-                                best_core_end,
-                            )
-                        else:
-                            self.last_search_end_pos = best_position + 1
+                        self._advance_search_position(
+                            search_start_pos,
+                            best_core_end,
+                            best_position,
+                        )
 
                         debug_info = self._build_single_debug(
                             text_b_length=text_b_length,
@@ -1051,10 +1074,11 @@ class TextMatcher:
             )
             best_position = best_opened_end - 1
 
-        if best_core_end >= 0:
-            self.last_search_end_pos = max(search_start_pos, best_core_end)
-        else:
-            self.last_search_end_pos = best_position + 1
+        self._advance_search_position(
+            search_start_pos,
+            best_core_end,
+            best_position,
+        )
 
         return (best_match, best_similarity, best_position, search_time, debug_info)
 

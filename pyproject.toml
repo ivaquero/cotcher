@@ -5,14 +5,9 @@ description = "文本匹配自动化程序"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-  "pyinstaller>=6.19.0",
-  "pyside6-essentials>=6.11.0",
-  "rapidfuzz>=3.11.0",
-]
-
-[project.optional-dependencies]
-dev = [
-  "ruff>=0.8.0",
+  "pyinstaller>=6.22.3",
+  "pyside6-essentials>=6.11.2",
+  "rapidfuzz>=3.14.6",
 ]
 
 [build-system]
@@ -24,7 +19,7 @@ packages = ["."]
 
 [tool.ruff]
 fix = true
-target-version = "py312"
+target-version = "py314"
 line-length = 88
 
 [tool.ruff.format]

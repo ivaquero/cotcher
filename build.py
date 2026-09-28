@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build script - Package Cotcher application using PyInstaller."""
+"""Build script - package Cotcher with PyInstaller."""
 
 import os
 import platform
@@ -13,6 +13,7 @@ AUTHOR_SIGNATURE = "Yáng Xīnbīn"
 AUTHOR_COPYRIGHT = f"© {AUTHOR_SIGNATURE}"
 
 BASE_DIR = Path(__file__).resolve().parent
+APP_CONFIG_PATH = BASE_DIR / "config.toml"
 MACOS_SVG_ICON_PATH = BASE_DIR / "assets" / "icon.svg"
 MACOS_ICNS_ICON_PATH = BASE_DIR / "assets" / "icon.icns"
 WINDOWS_ICO_ICON_PATH = BASE_DIR / "assets" / "icon.ico"
@@ -27,7 +28,7 @@ DEFAULT_TIMESTAMP_URL = "http://timestamp.digicert.com"
 
 
 def clean_build_files():
-    """Clean build files."""
+    """Remove previous build artifacts."""
     dirs_to_remove = ["build", "dist", "__pycache__"]
     for dir_name in dirs_to_remove:
         if os.path.exists(dir_name):
@@ -36,7 +37,7 @@ def clean_build_files():
 
 
 def analyze_dist_size():
-    """Analyze dist file sizes and print optimization suggestions."""
+    """Measure the dist directory and print size optimization hints."""
     if not os.path.exists("dist"):
         return None
 
@@ -45,29 +46,29 @@ def analyze_dist_size():
     total_size = 0
     file_sizes = []
 
-    # Calculate total size and collect file information
+    # Accumulate the total size and collect per-file information
     for file_path in Path("dist").rglob("*"):
         if file_path.is_file():
             size = file_path.stat().st_size
             total_size += size
             file_sizes.append((file_path, size))
 
-    # Sort by size (largest first)
+    # Sort by size, largest first
     file_sizes.sort(key=lambda x: x[1], reverse=True)
 
     print(f"Total dist size: {total_size / (1024 * 1024):.1f} MB")
     print("\nLargest files:")
 
-    # Show top 10 largest files
+    # List the ten largest files
     for i, (file_path, size) in enumerate(file_sizes[:10]):
         size_mb = size / (1024 * 1024)
         rel_path = file_path.relative_to(Path("dist"))
         print(f"{i + 1:2d}. {rel_path} - {size_mb:.1f} MB")
 
-    # Provide optimization suggestions
+    # Print optimization hints
     print("\nOptimization suggestions:")
 
-    # Check for large Python libraries
+    # Check for oversized scientific libraries
     large_libs = [
         path
         for path, size in file_sizes
@@ -80,14 +81,14 @@ def analyze_dist_size():
     if large_libs:
         print("- Consider excluding large scientific libraries if not needed")
 
-    # Check for debug symbols
+    # Check for debug symbol files
     debug_files = [
         path for path, size in file_sizes if str(path).endswith((".pdb", ".dSYM"))
     ]
     if debug_files:
         print(f"- Found {len(debug_files)} debug symbol files that can be removed")
 
-    # Check for unnecessary files
+    # Check for likely unnecessary files
     unnecessary_patterns = [
         "test",
         "doc",
@@ -109,31 +110,31 @@ def analyze_dist_size():
 
 
 def clean_unnecessary_files():
-    """Clean unnecessary files from dist directory to reduce size."""
+    """Strip unnecessary files from dist to shrink the output."""
     if not os.path.exists("dist"):
         return
 
-    # Files and patterns to remove
+    # Files and glob patterns to remove
     patterns_to_remove = [
-        "*.pyc",
-        "*.pyo",
-        "*.pyd",  # Python bytecode
-        "*.so",
-        "*.dylib",  # Shared libraries (keep only essential ones)
         "__pycache__",
-        "*.egg-info",  # Python cache and metadata
         "*.dist-info",
-        "*.egg",  # Package metadata
-        "test*",
-        "*test*",  # Test files
-        "doc*",
-        "*doc*",  # Documentation
-        "example*",
-        "*example*",  # Examples
+        "*.dSYM",
+        "*.dylib",
+        "*.egg-info",
+        "*.egg",
+        "*.pdb",
+        "*.pyc",
+        "*.pyd",
+        "*.pyo",
+        "*.so",
+        "*demo*",
+        "*doc*",
+        "*example*",
+        "*test*",
         "demo*",
-        "*demo*",  # Demos
-        "*.pdb",  # Windows debug symbols
-        "*.dSYM",  # macOS debug symbols
+        "doc*",
+        "example*",
+        "test*",
     ]
 
     removed_count = 0
@@ -149,14 +150,14 @@ def clean_unnecessary_files():
                     removed_count += 1
                     total_size_removed += file_size
                 elif file_path.is_dir():
-                    # Calculate directory size before removal
+                    # Add up the directory size before removing it
                     for sub_path in file_path.rglob("*"):
                         if sub_path.is_file():
                             total_size_removed += sub_path.stat().st_size
                     shutil.rmtree(file_path)
                     removed_count += 1
-            except (OSError, PermissionError):
-                # Skip files that can't be removed
+            except OSError, PermissionError:
+                # Skip files that cannot be removed
                 continue
 
     if removed_count > 0:
@@ -179,7 +180,7 @@ def run_command(cmd: list[str], error_prefix: str) -> bool:
 
 
 def prepare_macos_icon_icns() -> str | None:
-    """Generate macOS .icns from assets/icon.svg when possible."""
+    """Generate the macOS .icns from assets/icon.svg when possible."""
     if platform.system() != "Darwin":
         return None
 
@@ -249,7 +250,7 @@ def prepare_macos_icon_icns() -> str | None:
 
 
 def prepare_windows_icon_ico() -> str | None:
-    """Return custom Windows .ico icon path when available."""
+    """Return the custom Windows .ico icon path when available."""
     if platform.system() != "Windows":
         return None
 
@@ -264,7 +265,7 @@ def prepare_windows_icon_ico() -> str | None:
 
 
 def embed_author_signature_in_artifacts():
-    """Embed author signature into compiled artifacts metadata."""
+    """Embed the author signature into the build artifacts metadata."""
     app_plist_path = Path("dist/cotcher.app/Contents/Info.plist")
     if not app_plist_path.exists():
         return
@@ -280,7 +281,7 @@ def embed_author_signature_in_artifacts():
             plistlib.dump(plist_data, plist_file, sort_keys=False)
 
         print(f"Embedded author signature into: {app_plist_path}")
-    except Exception as error:  # noqa: BLE001 - 签名注入失败只应告警，不应中断构建
+    except Exception as error:  # noqa: BLE001 - signature injection failure only warns
         print(f"Warning: failed to embed author signature: {error!s}")
 
 
@@ -356,10 +357,10 @@ def sign_windows_executable() -> bool:
 
 
 def build_executable():
-    """Build executable file with size optimization."""
+    """Build the executable with size optimization flags."""
     print("Starting build executable...")
 
-    # Base PyInstaller command with optimization flags
+    # Base PyInstaller command with size optimization flags
     data_separator = ";" if platform.system() == "Windows" else ":"
 
     base_cmd = [
@@ -372,13 +373,14 @@ def build_executable():
         "--onefile",
         "--clean",
         "--noconfirm",
-        "--strip",  # Strip debug symbols
-        "--optimize=2",  # Python bytecode optimization
-        "--noupx",  # Disable UPX for now to avoid potential issues
+        "--strip",
+        "--optimize=2",
+        "--noupx",
         f"--add-data={MACOS_SVG_ICON_PATH}{data_separator}assets",
+        f"--add-data={APP_CONFIG_PATH}{data_separator}.",
     ]
 
-    # Platform-specific options
+    # Platform-specific flags
     if platform.system() == "Darwin":
         macos_icon_path = prepare_macos_icon_icns()
         cmd = [*base_cmd, "--osx-bundle-identifier=com.cotcher.app"]
@@ -410,17 +412,17 @@ def build_executable():
     if not sign_windows_executable():
         return False
 
-    # Clean unnecessary files to reduce size
+    # Strip unnecessary files to shrink the output
     clean_unnecessary_files()
 
-    # Analyze final size and provide optimization feedback
+    # Measure the final size and report optimization feedback
     analyze_dist_size()
 
     return True
 
 
 def create_package():
-    """Create distribution package."""
+    """Create the distribution package."""
     system = platform.system()
 
     if system == "Windows":
@@ -434,13 +436,13 @@ def create_package():
 
 
 def create_windows_package():
-    """Create Windows ZIP package."""
+    """Create the Windows ZIP package."""
     print("Creating Windows ZIP package...")
 
-    # Check for Windows executable (with .exe extension)
+    # Check that the Windows executable (.exe) exists
     exe_file = Path("dist/cotcher.exe")
     if exe_file.exists():
-        # Create ZIP file containing the executable
+        # Archive the executable into a ZIP
         shutil.make_archive("cotcher-windows", "zip", "dist")
         print("Created: cotcher-windows.zip")
     else:
@@ -449,10 +451,10 @@ def create_windows_package():
 
 
 def create_macos_package():
-    """Create macOS DMG package."""
+    """Create the macOS DMG image."""
     print("Creating macOS DMG package...")
 
-    # Check if .app package or regular executable exists
+    # Check that the .app bundle or the plain executable exists
     app_dir = Path("dist/cotcher.app")
 
     if app_dir.exists():
@@ -461,7 +463,7 @@ def create_macos_package():
         print("Error: dist/cotcher.app or dist/cotcher does not exist")
         return
 
-    # Use hdiutil to create DMG
+    # Call hdiutil to create the DMG
     dmg_name = "cotcher-macos.dmg"
     result = subprocess.run(
         [
@@ -489,7 +491,7 @@ def create_macos_package():
 
 
 def create_linux_package():
-    """Create Linux tar.gz package."""
+    """Create the Linux tar.gz package."""
     print("Creating Linux tar.gz package...")
 
     exe_file = Path("dist/cotcher")
@@ -502,17 +504,17 @@ def create_linux_package():
 
 
 def main():
-    """Main function."""
+    """Entry point."""
     print("Cotcher Build Tool")
     print("==================")
     os.chdir(BASE_DIR)
 
-    # Clean old build files
+    # Remove previous build artifacts
     clean_build_files()
 
-    # Build executable file
+    # Build the executable
     if build_executable():
-        # Create distribution package
+        # Create the distribution package
         create_package()
         # build_minimal_version()
         print("\nPackaging complete!")

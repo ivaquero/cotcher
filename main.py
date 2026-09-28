@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cotcher 主程序 - 文本匹配工具."""
+"""Cotcher main program - text matching tool."""
 
 import heapq
 import os
@@ -7,7 +7,10 @@ import re
 import subprocess
 import sys
 import time
+import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TypedDict, cast
 
 from PySide6.QtCore import (
@@ -49,9 +52,249 @@ from PySide6.QtWidgets import (
 )
 from rapidfuzz import fuzz
 
+APP_CONFIG_FILENAME = "config.toml"
+
+
+class MatcherConfig(TypedDict):
+    """Default values for the search parameters."""
+
+    similarity_threshold: float
+    time_threshold: float
+    chunk_size: int
+    candidate_window_width_percent: int
+
+
+class UiConfig(TypedDict):
+    """Startup state of the UI controls."""
+
+    auto_paste_enabled: bool
+    always_on_top: bool
+
+
+class WindowConfig(TypedDict):
+    """Default window geometry, in pixels."""
+
+    width: int
+    height: int
+    min_width: int
+    min_height: int
+    right_margin: int
+
+
+class RuntimeConfig(TypedDict):
+    """Runtime timer periods, in milliseconds."""
+
+    clipboard_poll_interval: int
+    match_debounce: int
+
+
+class AppConfig(TypedDict):
+    """Full structure of config.toml."""
+
+    matcher: MatcherConfig
+    ui: UiConfig
+    window: WindowConfig
+    runtime: RuntimeConfig
+
+
+DEFAULT_APP_CONFIG: AppConfig = {
+    "matcher": {
+        "similarity_threshold": 0.8,
+        "time_threshold": 20.0,
+        "chunk_size": 200,
+        "candidate_window_width_percent": 100,
+    },
+    "ui": {
+        "auto_paste_enabled": False,
+        "always_on_top": True,
+    },
+    "window": {
+        "width": 500,
+        "height": 750,
+        "min_width": 380,
+        "min_height": 550,
+        "right_margin": 24,
+    },
+    "runtime": {
+        "clipboard_poll_interval": 500,
+        "match_debounce": 500,
+    },
+}
+
+
+def _config_table(source: Mapping[str, object], key: str) -> Mapping[str, object]:
+    """Return one TOML sub-table; treat a missing or mistyped one as empty."""
+    value = source.get(key)
+    if isinstance(value, dict):
+        return value
+    if value is not None:
+        print(f"Config section [{key}] is not a table: {value!r}")
+    return {}
+
+
+def _read_number(
+    source: Mapping[str, object],
+    key: str,
+    default: float,
+    low: float,
+    high: float,
+) -> int | float:
+    """Read a number and clamp it to the range; fall back on a type mismatch."""
+    value = source.get(key, default)
+    # bool subclasses int, so it must be excluded first, or true / false become 1 / 0
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        print(f"Config value {key} has unexpected type: {value!r}, using {default!r}")
+        return default
+
+    clamped = min(high, max(low, value))
+    if clamped != value:
+        print(
+            f"Config value {key} = {value!r} out of [{low}, {high}], "
+            f"clamped to {clamped!r}"
+        )
+    return clamped
+
+
+def _read_float(
+    source: Mapping[str, object], key: str, default: float, low: float, high: float
+) -> float:
+    """Read a float value."""
+    return float(_read_number(source, key, default, low, high))
+
+
+def _read_int(
+    source: Mapping[str, object], key: str, default: int, low: int, high: int
+) -> int:
+    """Read an integer value."""
+    return int(_read_number(source, key, default, low, high))
+
+
+def _read_bool(source: Mapping[str, object], key: str, default: bool) -> bool:
+    """Read a boolean; fall back on a type mismatch."""
+    value = source.get(key, default)
+    if isinstance(value, bool):
+        return value
+    print(f"Config value {key} has unexpected type: {value!r}, using {default!r}")
+    return default
+
+
+def config_file_path() -> Path:
+    """Locate config.toml: the copy beside the executable, else the bundled one."""
+    if getattr(sys, "frozen", False):
+        beside_executable = Path(sys.executable).parent / APP_CONFIG_FILENAME
+        if beside_executable.is_file():
+            return beside_executable
+    return Path(resolve_asset_path(APP_CONFIG_FILENAME))
+
+
+def load_app_config() -> AppConfig:
+    """Read config.toml, clamping each key; fall back to the built-in defaults."""
+    path = config_file_path()
+    source: Mapping[str, object] = {}
+    if path.is_file():
+        try:
+            source = tomllib.loads(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+            print(f"Failed to read config file {path}: {error!s}")
+    else:
+        print(f"Config file not found at {path}, using built-in defaults")
+
+    defaults = DEFAULT_APP_CONFIG
+    matcher_source = _config_table(source, "matcher")
+    ui_source = _config_table(source, "ui")
+    window_source = _config_table(source, "window")
+    runtime_source = _config_table(source, "runtime")
+
+    width = _read_int(window_source, "width", defaults["window"]["width"], 200, 10_000)
+    height = _read_int(
+        window_source, "height", defaults["window"]["height"], 200, 10_000
+    )
+    min_width = min(
+        width,
+        _read_int(
+            window_source, "min_width", defaults["window"]["min_width"], 100, 10_000
+        ),
+    )
+    min_height = min(
+        height,
+        _read_int(
+            window_source, "min_height", defaults["window"]["min_height"], 100, 10_000
+        ),
+    )
+
+    return AppConfig(
+        matcher=MatcherConfig(
+            similarity_threshold=_read_float(
+                matcher_source,
+                "similarity_threshold",
+                defaults["matcher"]["similarity_threshold"],
+                0.01,
+                1.0,
+            ),
+            time_threshold=_read_float(
+                matcher_source,
+                "time_threshold",
+                defaults["matcher"]["time_threshold"],
+                1.0,
+                60.0,
+            ),
+            chunk_size=_read_int(
+                matcher_source,
+                "chunk_size",
+                defaults["matcher"]["chunk_size"],
+                50,
+                2_000,
+            ),
+            candidate_window_width_percent=_read_int(
+                matcher_source,
+                "candidate_window_width_percent",
+                defaults["matcher"]["candidate_window_width_percent"],
+                50,
+                200,
+            ),
+        ),
+        ui=UiConfig(
+            auto_paste_enabled=_read_bool(
+                ui_source, "auto_paste_enabled", defaults["ui"]["auto_paste_enabled"]
+            ),
+            always_on_top=_read_bool(
+                ui_source, "always_on_top", defaults["ui"]["always_on_top"]
+            ),
+        ),
+        window=WindowConfig(
+            width=width,
+            height=height,
+            min_width=min_width,
+            min_height=min_height,
+            right_margin=_read_int(
+                window_source,
+                "right_margin",
+                defaults["window"]["right_margin"],
+                0,
+                500,
+            ),
+        ),
+        runtime=RuntimeConfig(
+            clipboard_poll_interval=_read_int(
+                runtime_source,
+                "clipboard_poll_interval",
+                defaults["runtime"]["clipboard_poll_interval"],
+                50,
+                60_000,
+            ),
+            match_debounce=_read_int(
+                runtime_source,
+                "match_debounce",
+                defaults["runtime"]["match_debounce"],
+                1,
+                60_000,
+            ),
+        ),
+    )
+
 
 class FlowLayout(QLayout):
-    """Wrap child widgets onto new rows when horizontal space is limited."""
+    """Flow layout: wrap child widgets onto a new row when horizontal space runs out."""
 
     def __init__(self, parent=None, margin=0, hspacing=-1, vspacing=-1):
         super().__init__(parent)
@@ -101,7 +344,7 @@ class FlowLayout(QLayout):
         size = QSize()
         for item in self._item_list:
             size = size.expandedTo(item.minimumSize())
-        # PySide6 存根把 getContentsMargins 标注为 object，此处按 Qt 契约收窄。
+        # PySide6 stubs type getContentsMargins as object; narrow it to the Qt contract.
         left, top, right, bottom = cast(
             tuple[int, int, int, int],
             self.getContentsMargins(),
@@ -172,7 +415,7 @@ class FlowLayout(QLayout):
 
 @dataclass(frozen=True)
 class WindowPlan:
-    """Length plan before and after opening window context."""
+    """Length plan for candidate windows before and after context expansion."""
 
     core_min_length: int
     core_mid_length: int
@@ -187,7 +430,7 @@ class WindowPlan:
 
 
 class WindowDebug(TypedDict):
-    """Aggregated window diagnostics collected by one search run."""
+    """Window diagnostics aggregated over a single search run."""
 
     chunk_count: int
     before_min: int
@@ -200,7 +443,7 @@ class WindowDebug(TypedDict):
 
 
 class TextMatcher:
-    """文本匹配器：基于 rapidfuzz 的两阶段匹配（粗筛 + 精筛）。"""
+    """Text matcher: two-stage matching on rapidfuzz (coarse screen, then refine)."""
 
     def __init__(
         self,
@@ -221,7 +464,7 @@ class TextMatcher:
         self.last_match_debug: WindowDebug | None = None
 
     def _build_window_plan(self, text_b_length: int) -> WindowPlan:
-        """Build window ranges before and after context expansion."""
+        """Compute the window length ranges before and after context expansion."""
         base_min_ratio = 0.90
         base_max_ratio = 1.35
         center_ratio = (base_min_ratio + base_max_ratio) / 2.0
@@ -235,7 +478,7 @@ class TextMatcher:
         core_max = max(core_min, int(text_b_length * max_ratio))
         core_mid = max(core_min, min(core_max, text_b_length))
 
-        # 额外上下文扩大，降低命中片段在头尾被截断的概率。
+        # Widen the context so a match is less likely to be clipped at either end.
         extra_length = max(4, int(text_b_length * 0.08))
         text_a_length = len(self.text_a)
         opened_min = min(text_a_length, core_min + extra_length * 2)
@@ -357,7 +600,7 @@ class TextMatcher:
 
     @staticmethod
     def _is_ascii_word_char(char: str) -> bool:
-        """Only treat ASCII alnum and underscore as word chars."""
+        """Treat only ASCII letters, digits and underscores as word characters."""
         return char.isascii() and (char.isalnum() or char == "_")
 
     @staticmethod
@@ -377,7 +620,7 @@ class TextMatcher:
         if self._is_ascii_word_char(left_char) and self._is_ascii_word_char(right_char):
             return True
 
-        # Keep contractions together: it|'s, don|'t, I|'m.
+        # Keep contractions intact: it|'s, don|'t, I|'m.
         if self._is_ascii_apostrophe(left_char) and self._is_ascii_word_char(
             right_char
         ):
@@ -396,11 +639,11 @@ class TextMatcher:
 
     @staticmethod
     def _is_trailing_punctuation_char(char: str) -> bool:
-        """Characters that should stay attached to sentence endings."""
+        """Punctuation characters that should stay attached to the sentence ending."""
         return char in '.,!?;:)]}"'
 
     def _extend_trailing_punctuation(self, start: int, end: int) -> int:
-        """Include punctuation directly following the matched tail."""
+        """Include punctuation that directly follows the end of the matched span."""
         text_len = len(self.text_a)
         if end <= start or end >= text_len:
             return end
@@ -426,7 +669,7 @@ class TextMatcher:
         return current
 
     def _snap_to_word_boundaries(self, start: int, end: int) -> tuple[int, int]:
-        """Expand range to avoid cutting an ASCII word at either boundary."""
+        """Expand the range so that no ASCII word is cut at either boundary."""
         text_len = len(self.text_a)
         start = max(0, min(start, text_len))
         end = max(start, min(end, text_len))
@@ -460,7 +703,7 @@ class TextMatcher:
         match_start: int,
         match_end: int,
     ) -> tuple[str, int, int]:
-        """Realign boundaries to recover missing head/tail words and trim noise."""
+        """Realign the boundaries: restore head/tail words and trim window noise."""
         if match_start < 0 or match_end <= match_start or not text_b:
             return ("", match_start, match_end)
 
@@ -470,7 +713,7 @@ class TextMatcher:
 
         alignment = fuzz.partial_ratio_alignment(text_b, original_text)
         if alignment is None:
-            # 无法对齐时保留原窗口，避免解引用空对齐结果。
+            # Keep the original window when alignment fails; never dereference None.
             return (original_text, match_start, match_end)
 
         src_start = int(alignment.src_start)
@@ -478,7 +721,7 @@ class TextMatcher:
         dest_start = int(alignment.dest_start)
         dest_end = int(alignment.dest_end)
 
-        # 以对齐片段为锚点：去掉窗口噪音，并补回 text_b 未覆盖到的头尾字符。
+        # Anchor on the aligned span: drop noise and restore uncovered head/tail words.
         aligned_start = match_start + dest_start
         aligned_end = match_start + dest_end
         candidate_start = aligned_start - src_start
@@ -519,7 +762,7 @@ class TextMatcher:
         return (candidate_text, candidate_start, candidate_end)
 
     def _score_full_match_candidate(self, text_b: str, candidate_text: str) -> float:
-        """Score full-length candidates with reduced partial-match bias."""
+        """Score a full-length candidate, damping the partial-match bias."""
         if not text_b or not candidate_text:
             return 0.0
 
@@ -536,7 +779,7 @@ class TextMatcher:
         matched_chunks: list[str],
         chunk_ranges: list[tuple[int, int]],
     ) -> tuple[str, float, int]:
-        """Choose between direct chunk concat and contiguous span recovery."""
+        """Pick between concatenating the chunks and recovering one contiguous span."""
         concat_match = "".join(matched_chunks)
         concat_score = self._score_full_match_candidate(text_b, concat_match)
         concat_end = chunk_ranges[-1][1] - 1 if chunk_ranges else -1
@@ -639,7 +882,7 @@ class TextMatcher:
         start_from_last_pos: bool = True,
         timeout_limit: float | None = None,
     ) -> tuple[str, float, int, float, dict[str, int]]:
-        """Single-chunk matching with coarse search and local refinement."""
+        """Single-chunk matching: screen candidate start points, then refine locally."""
         start_time = time.time()
         if timeout_limit is None:
             timeout_limit = self.time_threshold
@@ -818,7 +1061,7 @@ class TextMatcher:
     def find_best_match(
         self, text_b: str, start_from_last_pos: bool = True
     ) -> tuple[str, float, int, float]:
-        """Find the best match from text_a for text_b."""
+        """Find the best match for text B inside text A."""
         start_time = time.time()
         self.last_match_debug = None
         if not text_b or not self.text_a:
@@ -854,7 +1097,7 @@ class TextMatcher:
                 return ("无匹配文本", 0.0, -1, elapsed)
 
             if chunk_index > 0:
-                # 小幅回退，避免上一段命中过深导致跨句跳过。
+                # Back off slightly so a deep hit does not skip across sentences.
                 backtrack = max(4, len(chunk_text) // 8)
                 self.last_search_end_pos = max(0, self.last_search_end_pos - backtrack)
 
@@ -900,14 +1143,16 @@ class TextMatcher:
 
 
 class ClipboardMonitor(QObject):
-    """剪切板监听器（主线程定时轮询，避免跨线程访问 GUI 对象）."""
+    """Clipboard monitor (polled on the main thread to avoid cross-thread GUI)."""
 
     text_detected = Signal(str)
 
     def __init__(self, monitor_interval=500, parent=None):
         super().__init__(parent)
         self.last_text = ""
-        self.monitor_interval = max(50, int(monitor_interval))  # 监听间隔（毫秒）
+        self.monitor_interval = max(
+            50, int(monitor_interval)
+        )  # Polling interval (milliseconds)
         self.suppressed_text = ""
         self.suppressed_until = 0.0
         self.timer = QTimer(self)
@@ -915,14 +1160,14 @@ class ClipboardMonitor(QObject):
         self.timer.timeout.connect(self.poll_clipboard)
 
     def start(self):
-        """开始监听."""
+        """Start monitoring."""
         clipboard = QApplication.clipboard()
         if clipboard is not None:
             self.last_text = clipboard.text()
         self.timer.start()
 
     def poll_clipboard(self):
-        """轮询剪切板文本变化（自动监听所有外部复制）."""
+        """Poll for clipboard text changes (picks up every external copy)."""
         try:
             clipboard = QApplication.clipboard()
             if clipboard is None:
@@ -940,11 +1185,11 @@ class ClipboardMonitor(QObject):
                 return
 
             self.text_detected.emit(text)
-        except Exception as e:  # noqa: BLE001 - 轮询失败不应中断监听循环
+        except Exception as e:  # noqa: BLE001 - a failed poll must not break the loop
             print(f"Clipboard monitor error: {e}")
 
     def _is_suppressed_text(self, text: str) -> bool:
-        """Ignore clipboard content that was copied by this app itself."""
+        """Ignore clipboard content written by this program itself."""
         now = time.monotonic()
         if now > self.suppressed_until:
             self.suppressed_text = ""
@@ -954,13 +1199,13 @@ class ClipboardMonitor(QObject):
         if text != self.suppressed_text:
             return False
 
-        # Suppression is single-use: consume once then clear.
+        # Suppression is single-use: clear it as soon as it matches once.
         self.suppressed_text = ""
         self.suppressed_until = 0.0
         return True
 
     def set_clipboard_text(self, text: str, suppress_next_detect: bool = True) -> bool:
-        """Write clipboard text and suppress the next self-induced detection."""
+        """Write text to the clipboard and suppress the next self-induced detection."""
         if not text:
             return False
 
@@ -978,30 +1223,35 @@ class ClipboardMonitor(QObject):
         return True
 
     def stop(self):
-        """停止监听."""
+        """Stop monitoring."""
         self.timer.stop()
         self.suppressed_text = ""
         self.suppressed_until = 0.0
 
     def set_monitor_interval(self, interval):
-        """设置监听间隔."""
+        """Set the polling interval."""
         self.monitor_interval = max(50, int(interval))
         self.timer.setInterval(self.monitor_interval)
 
 
 class MainWindow(QMainWindow):
-    """主窗口."""
+    """Main window."""
 
     def __init__(self):
         super().__init__()
         self.text_a_content = ""
-        self.similarity_threshold = 0.8
-        self.time_threshold = 20.0
-        self.chunk_size = 200
-        self.candidate_window_width_percent = 100
-        self.auto_paste_enabled = False
+        self.config = load_app_config()
+        matcher_config = self.config["matcher"]
+        self.similarity_threshold = matcher_config["similarity_threshold"]
+        self.time_threshold = matcher_config["time_threshold"]
+        self.chunk_size = matcher_config["chunk_size"]
+        self.candidate_window_width_percent = matcher_config[
+            "candidate_window_width_percent"
+        ]
+        self.auto_paste_enabled = self.config["ui"]["auto_paste_enabled"]
+        self.always_on_top_enabled = self.config["ui"]["always_on_top"]
 
-        # 初始化设置
+        # Initialize persistent settings
         self.settings = QSettings("Cotcher", "TextMatcher")
         stored_directory = self.settings.value("last_directory", "")
         self.last_directory = (
@@ -1009,29 +1259,36 @@ class MainWindow(QMainWindow):
         )
         self.match_debounce_timer = QTimer(self)
         self.match_debounce_timer.setSingleShot(True)
-        self.match_debounce_timer.setInterval(500)
+        self.match_debounce_timer.setInterval(self.config["runtime"]["match_debounce"])
         self.match_debounce_timer.timeout.connect(self.delayed_match)
 
         self.init_ui()
+        self.apply_always_on_top(self.always_on_top_enabled)
         self.setup_clipboard_monitor()
 
     def init_ui(self):
-        """初始化UI - 分区布局."""
+        """Initialize the UI - sectioned layout."""
         self.setWindowTitle("Cotcher - Text Matcher")
-        self.setGeometry(100, 100, 500, 750)
-        self.setMinimumSize(380, 550)
+        window_config = self.config["window"]
+        self.setGeometry(
+            100,
+            100,
+            window_config["width"],
+            window_config["height"],
+        )
+        self.setMinimumSize(window_config["min_width"], window_config["min_height"])
         self.move_to_desktop_right()
 
-        # 创建中央部件
+        # Create the central widget
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
 
-        # 创建主布局
+        # Create the main layout
         main_layout = QVBoxLayout(central_widget)
         main_layout.setContentsMargins(8, 8, 8, 8)
         main_layout.setSpacing(8)
 
-        # 顶部区域：文件选择
+        # Top section: file selection
         file_layout = QHBoxLayout()
         file_layout.setSpacing(6)
         self.file_path_label = QLabel("Reference Text: No file selected")
@@ -1045,7 +1302,7 @@ class MainWindow(QMainWindow):
         file_layout.addWidget(self.select_file_btn)
         main_layout.addLayout(file_layout)
 
-        # 参数区域：使用流式布局，在窄窗口自动换行
+        # Parameter section: flow layout so it wraps in narrow windows
         params_widget = QWidget()
         params_layout = FlowLayout(params_widget, margin=0, hspacing=8, vspacing=6)
 
@@ -1084,7 +1341,7 @@ class MainWindow(QMainWindow):
         self.chunk_size_spinbox.setFixedWidth(60)
         params_layout.addWidget(build_spin_group("Chunk:", self.chunk_size_spinbox))
 
-        # 统一参数控件高度基准，保证同一行的水平中线对齐
+        # Give every parameter control the same height so a row shares one center line
         param_control_height = self.similarity_spinbox.sizeHint().height()
 
         window_width_widget = QWidget()
@@ -1115,16 +1372,16 @@ class MainWindow(QMainWindow):
         params_layout.addWidget(window_width_widget)
 
         self.always_on_top_checkbox = QCheckBox("Always on top")
-        self.always_on_top_checkbox.setChecked(True)
+        self.always_on_top_checkbox.setChecked(self.always_on_top_enabled)
         self.always_on_top_checkbox.stateChanged.connect(self.on_always_on_top_changed)
         params_layout.addWidget(self.always_on_top_checkbox)
         main_layout.addWidget(params_widget)
 
-        # 中部区域：可拖拽分割，上方输入，下方结果
+        # Middle section: draggable splitter, input on top, result below
         content_splitter = QSplitter(Qt.Orientation.Vertical)
         content_splitter.setChildrenCollapsible(False)
 
-        # 上半部分：文本B输入
+        # Upper half: text B input
         input_widget = QWidget()
         input_layout = QVBoxLayout(input_widget)
         input_layout.setContentsMargins(0, 0, 0, 0)
@@ -1154,7 +1411,7 @@ class MainWindow(QMainWindow):
         input_layout.addLayout(input_action_layout)
         content_splitter.addWidget(input_widget)
 
-        # 下半部分：结果显示
+        # Lower half: result display
         result_widget = QWidget()
         result_layout = QVBoxLayout(result_widget)
         result_layout.setContentsMargins(0, 0, 0, 0)
@@ -1164,7 +1421,7 @@ class MainWindow(QMainWindow):
         result_header_layout.addWidget(QLabel("Match Result:"))
         result_header_layout.addStretch()
         self.auto_paste_checkbox = QCheckBox("Auto paste")
-        self.auto_paste_checkbox.setChecked(False)
+        self.auto_paste_checkbox.setChecked(self.auto_paste_enabled)
         self.auto_paste_checkbox.stateChanged.connect(self.on_auto_paste_changed)
         result_header_layout.addWidget(self.auto_paste_checkbox)
         self.copy_button = QPushButton("Copy Result")
@@ -1185,7 +1442,7 @@ class MainWindow(QMainWindow):
         content_splitter.setStretchFactor(1, 1)
         main_layout.addWidget(content_splitter, 1)
 
-        # 底部状态栏
+        # Bottom status bar
         status_bar_layout = QHBoxLayout()
         status_bar_layout.setContentsMargins(0, 0, 0, 0)
         status_bar_layout.setSpacing(8)
@@ -1205,13 +1462,13 @@ class MainWindow(QMainWindow):
         main_layout.addLayout(status_bar_layout)
 
     def move_to_desktop_right(self):
-        """Place initial window position on the right side of the desktop."""
+        """Place the initial window position on the right side of the desktop."""
         screen = QGuiApplication.primaryScreen()
         if screen is None:
             return
 
         available_rect = screen.availableGeometry()
-        right_margin = 24
+        right_margin = self.config["window"]["right_margin"]
         x = available_rect.right() - self.width() - right_margin
         y = available_rect.top() + max(
             0,
@@ -1220,7 +1477,7 @@ class MainWindow(QMainWindow):
         self.move(max(available_rect.left(), x), y)
 
     def update_clipboard_state_label(self):
-        """Update clipboard monitor status indicator."""
+        """Update the clipboard monitor status indicator."""
         if not hasattr(self, "clipboard_state_label"):
             return
 
@@ -1238,14 +1495,16 @@ class MainWindow(QMainWindow):
         self.clipboard_state_label.setStyleSheet("color: #6b7280; font-weight: 600;")
 
     def setup_clipboard_monitor(self):
-        """设置剪切板监听（自动同步外部复制到 text_b）."""
-        self.clipboard_monitor = ClipboardMonitor(parent=self)
+        """Set up clipboard monitoring (syncs external copies into text B)."""
+        self.clipboard_monitor = ClipboardMonitor(
+            self.config["runtime"]["clipboard_poll_interval"], parent=self
+        )
         self.clipboard_monitor.text_detected.connect(self.on_clipboard_text)
         self.clipboard_monitor.start()
         self.update_clipboard_state_label()
 
     def copy_text_c_to_clipboard(self, text_c: str):
-        """Copy result text and suppress self-copied clipboard feedback."""
+        """Copy the result text and suppress the self-copy echo from re-detection."""
         if not text_c:
             return
 
@@ -1261,12 +1520,12 @@ class MainWindow(QMainWindow):
             clipboard.setText(text_c)
 
     def on_text_a_changed(self):
-        """文本A改变时的处理 - 现在通过文件加载."""
-        # 文本A现在只通过文件加载，不通过编辑区域
+        """Handle a change to text A - it is loaded from a file only."""
+        # Text A is loaded from a file only now, never from an edit area
 
     def select_file(self):
-        """选择文本文件."""
-        # 使用上一次的目录作为默认目录，如果没有则使用应用所在目录
+        """Select a text file."""
+        # Default to the last used directory, falling back to the application directory
         default_dir = (
             self.last_directory
             if self.last_directory
@@ -1280,7 +1539,7 @@ class MainWindow(QMainWindow):
             "Text Files (*.txt);;Markdown Files (*.md)",
         )
         if file_path:
-            # 保存文件所在目录
+            # Remember the file's directory
             file_dir = os.path.dirname(file_path)
             self.last_directory = file_dir
             self.settings.setValue("last_directory", file_dir)
@@ -1288,12 +1547,12 @@ class MainWindow(QMainWindow):
             self.load_file(file_path)
 
     def load_file(self, file_path: str):
-        """加载指定路径的文本文件."""
+        """Load the text file at the given path."""
         try:
             with open(file_path, encoding="utf-8") as f:
                 file_content = f.read()
             self.text_a_content = file_content
-            # 更新标签显示文件名而非完整路径
+            # Show the file name rather than the full path
             file_name = (
                 file_path.split("/")[-1]
                 if "/" in file_path
@@ -1308,22 +1567,22 @@ class MainWindow(QMainWindow):
             return False
 
     def on_text_b_changed(self):
-        """文本B改变时的处理."""
+        """Handle a change to text B."""
         self.update_text_b_length()
-        # 防抖匹配，避免短时间内排队大量 singleShot 回调
+        # Debounce matching so a burst of edits does not queue up singleShot callbacks
         self.match_debounce_timer.start()
 
     def update_text_b_length(self):
-        """更新text_b长度显示."""
+        """Update the text B length display."""
         text_b = self.text_b_edit.toPlainText()
         self.text_b_length_label.setText(f"Length: {len(text_b)}")
 
     def on_similarity_changed(self, value):
-        """相似度阈值改变."""
+        """The similarity threshold changed."""
         self.similarity_threshold = value / 100.0
 
     def on_time_changed(self, value):
-        """时间阈值改变."""
+        """The timeout threshold changed."""
         self.time_threshold = value
 
     def on_chunk_size_changed(self, value):
@@ -1334,22 +1593,26 @@ class MainWindow(QMainWindow):
         if hasattr(self, "candidate_window_width_value_label"):
             self.candidate_window_width_value_label.setText(f"{value}%")
 
-    def on_always_on_top_changed(self, state):
-        """保持最前状态改变."""
-        if state == Qt.CheckState.Checked.value:
-            self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+    def apply_always_on_top(self, enabled: bool):
+        """Apply the always-on-top window flag."""
+        flags = self.windowFlags()
+        if enabled:
+            self.setWindowFlags(flags | Qt.WindowType.WindowStaysOnTopHint)
         else:
-            self.setWindowFlags(
-                self.windowFlags() & ~Qt.WindowType.WindowStaysOnTopHint
-            )
-        self.show()  # 重新显示窗口以应用更改
+            self.setWindowFlags(flags & ~Qt.WindowType.WindowStaysOnTopHint)
+
+    def on_always_on_top_changed(self, state):
+        """The always-on-top state changed."""
+        self.always_on_top_enabled = state == Qt.CheckState.Checked.value
+        self.apply_always_on_top(self.always_on_top_enabled)
+        self.show()  # Re-show the window to apply the change
 
     def on_auto_paste_changed(self, state):
-        """自动粘贴开关改变."""
+        """The auto-paste toggle changed."""
         self.auto_paste_enabled = state == Qt.CheckState.Checked.value
 
     def auto_paste_clipboard(self) -> bool:
-        """Trigger paste shortcut in the current active app."""
+        """Send the paste shortcut to the currently active window."""
         try:
             if sys.platform == "darwin":
                 result = subprocess.run(
@@ -1368,7 +1631,7 @@ class MainWindow(QMainWindow):
                 return result.returncode == 0
 
             if sys.platform.startswith("win"):
-                # Avoid launching PowerShell; use Win32 key events directly.
+                # Skip PowerShell and post Win32 key events directly.
                 import ctypes
 
                 vk_control = 0x11
@@ -1380,24 +1643,24 @@ class MainWindow(QMainWindow):
                 user32.keybd_event(vk_v, 0, keyeventf_keyup, 0)
                 user32.keybd_event(vk_control, 0, keyeventf_keyup, 0)
                 return True
-        except Exception as error:  # noqa: BLE001 - 快捷键注入失败不应中断 GUI
+        except Exception as error:  # noqa: BLE001 - shortcut injection failed
             print(f"Auto paste failed: {error!s}")
             return False
 
         return False
 
     def on_clipboard_text(self, text):
-        """剪切板文本检测."""
+        """Clipboard text detected."""
         self.text_b_edit.setPlainText(text)
 
     def delayed_match(self):
-        """延迟匹配."""
+        """Debounced match."""
         text_b = self.text_b_edit.toPlainText().strip()
         if text_b and self.text_a_content:
             self.perform_match(text_b)
 
     def manual_match(self):
-        """手动匹配."""
+        """Manually triggered match."""
         text_b = self.text_b_edit.toPlainText().strip()
         if not text_b:
             QMessageBox.warning(self, "Warning", "Please enter text to match first!")
@@ -1412,9 +1675,9 @@ class MainWindow(QMainWindow):
         self.perform_match(text_b)
 
     def perform_match(self, text_b: str):
-        """执行匹配."""
+        """Run the match."""
         try:
-            # 创建匹配器
+            # Build the matcher
             matcher = TextMatcher(
                 self.text_a_content,
                 self.similarity_threshold,
@@ -1423,23 +1686,23 @@ class MainWindow(QMainWindow):
                 self.candidate_window_width_percent / 100.0,
             )
 
-            # 查找最佳匹配
+            # Find the best match
             best_match, similarity, _, search_time = matcher.find_best_match(text_b)
             best_match = best_match.lstrip(" ")
             window_report = matcher.get_last_window_report()
 
             if similarity >= self.similarity_threshold:
-                # 显示结果
+                # Show the result
                 self.result_text_edit.setPlainText(best_match)
                 self.status_label.setText(
                     "Status: Match successful! "
                     f"Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
                 )
 
-                # 高亮相同部分
+                # Highlight the shared parts
                 self.highlight_common_parts(text_b, best_match)
 
-                # text_c 不为空时自动复制（并抑制自复制回灌为下一次 text_b）
+                # Auto-copy when text C is non-empty (suppress the echo as next text B)
                 if best_match:
                     self.copy_text_c_to_clipboard(best_match)
                     if self.auto_paste_enabled:
@@ -1478,53 +1741,53 @@ class MainWindow(QMainWindow):
                     f"{self.status_label.text()} | {window_report}"
                 )
 
-        except Exception as e:  # noqa: BLE001 - GUI 事件边界兜底，避免异常中断界面
+        except Exception as e:  # noqa: BLE001 - GUI boundary guard keeps the UI alive
             QMessageBox.critical(self, "错误", f"匹配过程中出现错误:\n{e!s}")
             self.status_label.setText("Status: Match failed")
 
     def is_word_boundary(self, text: str, start: int, end: int) -> bool:
-        """检查是否是单词边界."""
-        # 检查左边边界
+        """Whether the range starts and ends on word boundaries."""
+        # Check the left boundary
         left_ok = True
         if start > 0:
             char_before = text[start - 1]
-            # 如果左边是字母或数字，则不是完整单词
+            # A letter or digit on the left means it is not a whole word
             if re.match(r"[a-zA-Z0-9]", char_before):
                 left_ok = False
 
-        # 检查右边边界
+        # Check the right boundary
         right_ok = True
         if end < len(text):
             char_after = text[end]
-            # 如果右边是字母或数字，则不是完整单词
+            # A letter or digit on the right means it is not a whole word
             if re.match(r"[a-zA-Z0-9]", char_after):
                 right_ok = False
 
         return left_ok and right_ok
 
     def highlight_common_parts(self, text_b, text_c):
-        """高亮显示相同部分 - 高亮所有文本C和文本B相同的单词（不一定连续）."""
-        # 清除之前的高亮
+        """Highlight every word text C and text B have in common, contiguous or not."""
+        # Clear the previous highlight
         cursor = self.result_text_edit.textCursor()
         cursor.select(QTextCursor.SelectionType.Document)
         normal_format = QTextCharFormat()
         cursor.setCharFormat(normal_format)
 
-        # 设置红色高亮格式
+        # Set up the red highlight format
         format_red = QTextCharFormat()
         format_red.setForeground(QColor("red"))
         format_red.setFontWeight(QFont.Weight.Bold)
 
-        # 英文模式：仅提取英文单词（支持 don't 这种缩写）
+        # English mode: ASCII words only (contractions such as don't are supported)
         b_words = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text_b)
 
-        # 去重并过滤过短 token
+        # Deduplicate and drop tokens that are too short
         b_words = sorted({word for word in b_words if len(word) > 1})
 
-        # 在文本C中查找所有匹配的单词
+        # Look up every matching word in text C
         text_c_lower = text_c.lower()
 
-        # 高亮所有匹配的单词
+        # Highlight every matching word
         for word in b_words:
             word_lower = word.lower()
             start_pos = 0
@@ -1533,9 +1796,9 @@ class MainWindow(QMainWindow):
                 if start_pos == -1:
                     break
 
-                # 检查是否是完整单词边界
+                # Check for whole-word boundaries
                 if self.is_word_boundary(text_c, start_pos, start_pos + len(word)):
-                    # 高亮这个单词
+                    # Highlight this word
                     cursor.setPosition(start_pos)
                     cursor.movePosition(
                         QTextCursor.MoveOperation.Right,
@@ -1544,11 +1807,11 @@ class MainWindow(QMainWindow):
                     )
                     cursor.setCharFormat(format_red)
 
-                # 继续查找下一个匹配
+                # Keep looking for the next match
                 start_pos += 1
 
     def manual_copy_text_c(self):
-        """手动复制文本C到剪切板."""
+        """Copy text C to the clipboard manually."""
         text_c = self.result_text_edit.toPlainText()
         if text_c:
             self.copy_text_c_to_clipboard(text_c)
@@ -1557,24 +1820,24 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Warning", "There is no content to copy!")
 
     def closeEvent(self, event):
-        """关闭事件."""
-        # 停止剪切板监听
+        """Close event."""
+        # Stop the clipboard monitor
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.stop()
         event.accept()
 
 
 def resolve_asset_path(relative_path: str) -> str:
-    """Resolve asset path in both source and PyInstaller onefile mode."""
+    """Resolve an asset path for both source runs and PyInstaller onefile mode."""
     base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base_dir, relative_path)
 
 
 def main():
-    """主函数."""
+    """Entry point."""
     app = QApplication(sys.argv)
 
-    # 设置应用样式
+    # Set the application style
     app.setStyle("Fusion")
 
     icon_path = resolve_asset_path(os.path.join("assets", "icon.svg"))
@@ -1583,7 +1846,7 @@ def main():
         if not app_icon.isNull():
             app.setWindowIcon(app_icon)
 
-    # 创建并显示主窗口
+    # Create and show the main window
     window = MainWindow()
     window.show()
 

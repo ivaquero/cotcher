@@ -198,7 +198,7 @@ Window length before expansion: X~Y, after expansion: A~B, chunks: N, coarse can
 - 运行依赖：`pyside6-essentials`、`rapidfuzz`
 - 打包依赖：`pyinstaller`
 
-工程用 uv 管理，依赖声明见 `pyproject.toml`，锁定版本见 `uv.lock`。
+工程用 uv 管理，依赖声明见 `pyproject.toml`。
 
 ### 安装
 
@@ -229,6 +229,8 @@ uv run python build.py
 | Windows | `cotcher-windows.zip`（内含 `dist/cotcher.exe`）          |
 | macOS   | `cotcher-macos.dmg`（UDZO 格式，内含 `dist/cotcher.app`） |
 | Linux   | `cotcher-linux.tar.gz`（内含 `dist/cotcher`）             |
+
+Linux 产物不由 Release 自动产出：`release.yml` 只在 Windows 与 macOS 上构建；需要时在 Linux 主机执行 `uv run python build.py` 自行生成。
 
 ### PyInstaller 参数
 
@@ -316,7 +318,6 @@ cotcher/
 │   ├── test_config.py             # 配置层回归测试，只依赖标准库
 │   └── test_matcher.py            # 分块匹配回归测试
 ├── pyproject.toml                 # 项目元数据、依赖与 ruff 配置
-├── uv.lock                        # uv 锁定文件
 ├── assets/
 │   ├── icon.svg                   # 源图标（窗口图标，兼 macOS .icns 生成源）
 │   ├── icon.icns                  # macOS 图标

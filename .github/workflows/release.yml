@@ -82,6 +82,9 @@ jobs:
         run: |
           uv sync
 
+      - name: Run tests
+        run: uv run python -m unittest discover -s tests -t .
+
       - name: Build executable
         run: uv run python build.py
 
@@ -114,6 +117,9 @@ jobs:
       - name: Install dependencies
         run: |
           uv sync
+
+      - name: Run tests
+        run: uv run python -m unittest discover -s tests -t .
 
       - name: Build executable
         run: uv run python build.py

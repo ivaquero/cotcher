@@ -26,6 +26,7 @@ __pycache__/
 
 build/
 dist/
+docs/
 env/
 venv/
 main_dist/

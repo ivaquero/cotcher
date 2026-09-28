@@ -193,10 +193,10 @@ class WindowDebug(TypedDict):
     """Window diagnostics aggregated over a single search run."""
 
     chunk_count: int
-    before_min: int
-    before_max: int
-    after_min: int
-    after_max: int
+    core_min: int
+    core_max: int
+    opened_min: int
+    opened_max: int
     coarse_candidates: int
     evaluated_windows: int
     chunk_debugs: list[dict[str, int]]
@@ -210,7 +210,7 @@ class TextMatcher:
         text_a: str,
         similarity_threshold: float,
         time_threshold: float,
-        chunk_size: int = 400,
+        chunk_size: int,
         candidate_window_width_scale: float = 1.0,
     ):
         self.text_a = text_a
@@ -591,12 +591,12 @@ class TextMatcher:
     ) -> dict[str, int]:
         return {
             "text_b_length": text_b_length,
-            "before_min": plan.core_min_length,
-            "before_mid": plan.core_mid_length,
-            "before_max": plan.core_max_length,
-            "after_min": plan.opened_min_length,
-            "after_mid": plan.opened_mid_length,
-            "after_max": plan.opened_max_length,
+            "core_min": plan.core_min_length,
+            "core_mid": plan.core_mid_length,
+            "core_max": plan.core_max_length,
+            "opened_min": plan.opened_min_length,
+            "opened_mid": plan.opened_mid_length,
+            "opened_max": plan.opened_max_length,
             "coarse_stride": plan.coarse_stride,
             "coarse_candidates": coarse_candidates,
             "candidate_lengths": candidate_lengths,
@@ -610,10 +610,10 @@ class TextMatcher:
 
         self.last_match_debug = WindowDebug(
             chunk_count=len(chunk_debugs),
-            before_min=min(item["before_min"] for item in chunk_debugs),
-            before_max=max(item["before_max"] for item in chunk_debugs),
-            after_min=min(item["after_min"] for item in chunk_debugs),
-            after_max=max(item["after_max"] for item in chunk_debugs),
+            core_min=min(item["core_min"] for item in chunk_debugs),
+            core_max=max(item["core_max"] for item in chunk_debugs),
+            opened_min=min(item["opened_min"] for item in chunk_debugs),
+            opened_max=max(item["opened_max"] for item in chunk_debugs),
             coarse_candidates=sum(item["coarse_candidates"] for item in chunk_debugs),
             evaluated_windows=sum(item["evaluated_windows"] for item in chunk_debugs),
             chunk_debugs=chunk_debugs,
@@ -624,18 +624,18 @@ class TextMatcher:
         if debug is None:
             return ""
 
-        before_min = debug["before_min"]
-        before_max = debug["before_max"]
-        after_min = debug["after_min"]
-        after_max = debug["after_max"]
+        core_min = debug["core_min"]
+        core_max = debug["core_max"]
+        opened_min = debug["opened_min"]
+        opened_max = debug["opened_max"]
         chunk_count = debug["chunk_count"]
         coarse_candidates = debug["coarse_candidates"]
         evaluated_windows = debug["evaluated_windows"]
 
         chunk_part = f", chunks: {chunk_count}" if chunk_count > 1 else ""
         return (
-            f"Window length before expansion: {before_min}~{before_max}, "
-            f"after expansion: {after_min}~{after_max}{chunk_part}, "
+            f"Window length before expansion: {core_min}~{core_max}, "
+            f"after expansion: {opened_min}~{opened_max}{chunk_part}, "
             f"coarse candidates: {coarse_candidates}, "
             f"refined windows: {evaluated_windows}"
         )
@@ -660,6 +660,36 @@ class TextMatcher:
         if best_core_end >= 0:
             limit = min(limit, best_core_end)
         self.last_search_end_pos = max(search_start_pos, limit)
+
+    def _finalize_best(
+        self,
+        text_b: str,
+        search_start_pos: int,
+        best_match: str,
+        best_position: int,
+        best_opened_start: int,
+        best_opened_end: int,
+        best_core_end: int,
+    ) -> tuple[str, int]:
+        """Recover the true span edges, then advance the cursor past the match.
+
+        Shared by the early-exit (perfect score) path and the normal path so both
+        report the same recovered end offset.
+        """
+        if best_opened_start >= 0 and best_opened_end > best_opened_start:
+            best_match, _, best_opened_end = self._recover_missing_edges(
+                text_b,
+                best_opened_start,
+                best_opened_end,
+            )
+            best_position = best_opened_end - 1
+
+        self._advance_search_position(
+            search_start_pos,
+            best_core_end,
+            best_position,
+        )
+        return best_match, best_position
 
     def _find_best_match_single(
         self,
@@ -777,23 +807,14 @@ class TextMatcher:
 
                     if similarity >= 1.0:
                         search_time = time.time() - start_time
-                        if (
-                            best_opened_start >= 0
-                            and best_opened_end > best_opened_start
-                        ):
-                            best_match, best_opened_start, best_opened_end = (
-                                self._recover_missing_edges(
-                                    text_b,
-                                    best_opened_start,
-                                    best_opened_end,
-                                )
-                            )
-                            best_position = best_opened_end - 1
-
-                        self._advance_search_position(
+                        best_match, best_position = self._finalize_best(
+                            text_b,
                             search_start_pos,
-                            best_core_end,
+                            best_match,
                             best_position,
+                            best_opened_start,
+                            best_opened_end,
+                            best_core_end,
                         )
 
                         debug_info = self._build_single_debug(
@@ -824,20 +845,14 @@ class TextMatcher:
         if best_similarity == 0.0:
             return ("无匹配文本", 0.0, -1, search_time, debug_info)
 
-        if best_opened_start >= 0 and best_opened_end > best_opened_start:
-            best_match, best_opened_start, best_opened_end = (
-                self._recover_missing_edges(
-                    text_b,
-                    best_opened_start,
-                    best_opened_end,
-                )
-            )
-            best_position = best_opened_end - 1
-
-        self._advance_search_position(
+        best_match, best_position = self._finalize_best(
+            text_b,
             search_start_pos,
-            best_core_end,
+            best_match,
             best_position,
+            best_opened_start,
+            best_opened_end,
+            best_core_end,
         )
 
         return (best_match, best_similarity, best_position, search_time, debug_info)
@@ -1012,11 +1027,6 @@ class ClipboardMonitor(QObject):
         self.suppressed_text = ""
         self.suppressed_until = 0.0
 
-    def set_monitor_interval(self, interval):
-        """Set the polling interval."""
-        self.monitor_interval = max(50, int(interval))
-        self.timer.setInterval(self.monitor_interval)
-
 
 class MainWindow(QMainWindow):
     """Main window."""
@@ -1144,7 +1154,6 @@ class MainWindow(QMainWindow):
         )
         self.candidate_window_width_slider.setFixedWidth(120)
         self.candidate_window_width_slider.setFixedHeight(param_control_height)
-        self.candidate_window_width_spinbox = self.candidate_window_width_slider
         window_width_layout.addWidget(self.candidate_window_width_slider)
 
         self.candidate_window_width_value_label = QLabel(
@@ -1302,10 +1311,6 @@ class MainWindow(QMainWindow):
         clipboard = QApplication.clipboard()
         if clipboard is not None:
             clipboard.setText(text_c)
-
-    def on_text_a_changed(self):
-        """Handle a change to text A - it is loaded from a file only."""
-        # Text A is loaded from a file only now, never from an edit area
 
     def select_file(self):
         """Select a text file."""

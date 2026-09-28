@@ -88,20 +88,26 @@ def analyze_dist_size():
     if debug_files:
         print(f"- Found {len(debug_files)} debug symbol files that can be removed")
 
-    # Check for likely unnecessary files
-    unnecessary_patterns = [
-        "test",
-        "doc",
-        "example",
-        "demo",
+    # Check for likely unnecessary files. Match whole path components and suffixes
+    # only: a substring test would flag legitimate libraries whose names merely
+    # contain one of these words (e.g. "Qt6Test.dll", "libQt6Core.dylib").
+    unnecessary_components = {
         "__pycache__",
-        ".pyc",
-        ".pyo",
-    ]
+        "test",
+        "tests",
+        "doc",
+        "docs",
+        "example",
+        "examples",
+        "demo",
+        "demos",
+    }
+    unnecessary_suffixes = (".pyc", ".pyo")
     unnecessary_files = [
         path
         for path, size in file_sizes
-        if any(pattern in str(path).lower() for pattern in unnecessary_patterns)
+        if path.suffix.lower() in unnecessary_suffixes
+        or any(part.lower() in unnecessary_components for part in path.parts)
     ]
     if unnecessary_files:
         print(f"- Found {len(unnecessary_files)} potentially unnecessary files")
@@ -150,7 +156,7 @@ def clean_unnecessary_files():
                             total_size_removed += sub_path.stat().st_size
                     shutil.rmtree(file_path)
                     removed_count += 1
-            except OSError, PermissionError:
+            except OSError:
                 # Skip files that cannot be removed
                 continue
 

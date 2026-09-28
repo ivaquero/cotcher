@@ -28,8 +28,13 @@ DEFAULT_TIMESTAMP_URL = "http://timestamp.digicert.com"
 
 DIST_CLEAN_ENABLED_ENV = "COTCHER_CLEAN_DIST"
 
+# Relative on purpose: main() chdirs to BASE_DIR first, so this resolves inside
+# the repository. Both dist helpers take it as an argument so they can be pointed
+# at a temporary directory in tests.
+DEFAULT_DIST_DIR = Path("dist")
 
-def clean_build_files():
+
+def clean_build_files() -> None:
     """Remove previous build artifacts."""
     dirs_to_remove = ["build", "dist", "__pycache__"]
     for dir_name in dirs_to_remove:
@@ -38,9 +43,9 @@ def clean_build_files():
             print(f"Deleted: {dir_name}")
 
 
-def analyze_dist_size():
+def analyze_dist_size(dist_dir: Path = DEFAULT_DIST_DIR) -> None:
     """Measure the dist directory and print size optimization hints."""
-    if not os.path.exists("dist"):
+    if not dist_dir.exists():
         return
 
     print("\nAnalyzing dist directory size...")
@@ -49,7 +54,7 @@ def analyze_dist_size():
     file_sizes = []
 
     # Accumulate the total size and collect per-file information
-    for file_path in Path("dist").rglob("*"):
+    for file_path in dist_dir.rglob("*"):
         if file_path.is_file():
             size = file_path.stat().st_size
             total_size += size
@@ -64,7 +69,7 @@ def analyze_dist_size():
     # List the ten largest files
     for i, (file_path, size) in enumerate(file_sizes[:10]):
         size_mb = size / (1024 * 1024)
-        rel_path = file_path.relative_to(Path("dist"))
+        rel_path = file_path.relative_to(dist_dir)
         print(f"{i + 1:2d}. {rel_path} - {size_mb:.1f} MB")
 
     # Print optimization hints
@@ -121,7 +126,7 @@ def _is_dist_cleanup_enabled() -> bool:
     return value in {"1", "true", "yes", "on"}
 
 
-def clean_unnecessary_files():
+def clean_unnecessary_files(dist_dir: Path = DEFAULT_DIST_DIR) -> None:
     """Report leftover files in dist, removing them only when told to.
 
     Matching filenames by pattern is unsafe for frozen output: a ``--onedir``
@@ -130,7 +135,7 @@ def clean_unnecessary_files():
     pass is a dry run unless COTCHER_CLEAN_DIST is set, and it only targets
     leftovers that are never loaded at runtime.
     """
-    if not os.path.exists("dist"):
+    if not dist_dir.exists():
         return
 
     # Never-loaded leftovers. Extension modules and shared libraries are
@@ -146,7 +151,7 @@ def clean_unnecessary_files():
         "*.pyo",
     ]
     targets = [
-        path for pattern in patterns_to_remove for path in Path("dist").rglob(pattern)
+        path for pattern in patterns_to_remove for path in dist_dir.rglob(pattern)
     ]
     if not targets:
         return
@@ -282,7 +287,7 @@ def prepare_windows_icon_ico() -> str | None:
     return None
 
 
-def embed_author_signature_in_artifacts():
+def embed_author_signature_in_artifacts() -> None:
     """Embed the author signature into the build artifacts metadata."""
     app_plist_path = Path("dist/cotcher.app/Contents/Info.plist")
     if not app_plist_path.exists():
@@ -374,7 +379,7 @@ def sign_windows_executable() -> bool:
     return True
 
 
-def build_executable():
+def build_executable() -> bool:
     """Build the executable with size optimization flags."""
     print("Starting build executable...")
 
@@ -439,7 +444,7 @@ def build_executable():
     return True
 
 
-def create_package():
+def create_package() -> None:
     """Create the distribution package."""
     system = platform.system()
 
@@ -453,7 +458,7 @@ def create_package():
         print(f"Unsupported platform: {system}")
 
 
-def create_windows_package():
+def create_windows_package() -> None:
     """Create the Windows ZIP package."""
     print("Creating Windows ZIP package...")
 
@@ -468,7 +473,7 @@ def create_windows_package():
         return
 
 
-def create_macos_package():
+def create_macos_package() -> None:
     """Create the macOS DMG image."""
     print("Creating macOS DMG package...")
 
@@ -508,7 +513,7 @@ def create_macos_package():
         print(result.stderr)
 
 
-def create_linux_package():
+def create_linux_package() -> None:
     """Create the Linux tar.gz package."""
     print("Creating Linux tar.gz package...")
 
@@ -521,7 +526,7 @@ def create_linux_package():
     print("Created: cotcher-linux.tar.gz")
 
 
-def main():
+def main() -> None:
     """Entry point."""
     print("Cotcher Build Tool")
     print("==================")

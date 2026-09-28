@@ -1,0 +1,818 @@
+"""Two-stage fuzzy matching on rapidfuzz: a coarse screen, then a local refine.
+
+This is the algorithm layer and it imports no Qt: it takes plain strings and
+returns plain strings and numbers, so it can be tested and evolved without an
+application object or an event loop.
+"""
+
+import heapq
+import time
+from dataclasses import dataclass
+from typing import TypedDict
+
+from rapidfuzz import fuzz
+
+
+@dataclass(frozen=True)
+class WindowPlan:
+    """Length plan for candidate windows before and after context expansion."""
+
+    core_min_length: int
+    core_mid_length: int
+    core_max_length: int
+    opened_min_length: int
+    opened_mid_length: int
+    opened_max_length: int
+    extra_length: int
+    coarse_stride: int
+    refine_radius: int
+    length_step: int
+
+
+class WindowDebug(TypedDict):
+    """Window diagnostics aggregated over a single search run."""
+
+    chunk_count: int
+    core_min: int
+    core_max: int
+    opened_min: int
+    opened_max: int
+    coarse_candidates: int
+    evaluated_windows: int
+    chunk_debugs: list[dict[str, int]]
+
+
+def is_ascii_word_char(char: str) -> bool:
+    """Treat only ASCII letters, digits and underscores as word characters.
+
+    Shared by the matcher's token walk and the highlighter's whole-word check so
+    the two agree on where a word starts and ends: an underscore joins a token
+    instead of separating it.
+    """
+    return char.isascii() and (char.isalnum() or char == "_")
+
+
+def is_word_boundary(text: str, start: int, end: int) -> bool:
+    """Whether the range starts and ends on word boundaries."""
+    left_ok = start <= 0 or not is_ascii_word_char(text[start - 1])
+    right_ok = end >= len(text) or not is_ascii_word_char(text[end])
+    return left_ok and right_ok
+
+
+@dataclass
+class _WindowSearch:
+    """Running best of one single-chunk search, updated as windows are scored."""
+
+    match: str = ""
+    similarity: float = 0.0
+    position: int = -1
+    opened_start: int = -1
+    opened_end: int = -1
+    core_end: int = -1
+    evaluated_windows: int = 0
+
+
+class TextMatcher:
+    """Text matcher: two-stage matching on rapidfuzz (coarse screen, then refine)."""
+
+    def __init__(
+        self,
+        text_a: str,
+        similarity_threshold: float,
+        time_threshold: float,
+        chunk_size: int,
+        candidate_window_width_scale: float = 1.0,
+    ) -> None:
+        self.text_a = text_a
+        self.similarity_threshold = similarity_threshold
+        self.time_threshold = time_threshold
+        self.chunk_size = max(1, int(chunk_size))
+        self.candidate_window_width_scale = max(
+            0.2, float(candidate_window_width_scale)
+        )
+        self.last_search_end_pos = 0
+        self.last_match_debug: WindowDebug | None = None
+
+    def _build_window_plan(self, text_b_length: int) -> WindowPlan:
+        """Compute the window length ranges before and after context expansion."""
+        base_min_ratio = 0.90
+        base_max_ratio = 1.35
+        center_ratio = (base_min_ratio + base_max_ratio) / 2.0
+        half_width = (
+            (base_max_ratio - base_min_ratio) / 2.0 * self.candidate_window_width_scale
+        )
+        min_ratio = max(0.55, center_ratio - half_width)
+        max_ratio = max(min_ratio + 0.05, center_ratio + half_width)
+
+        core_min = max(1, int(text_b_length * min_ratio))
+        core_max = max(core_min, int(text_b_length * max_ratio))
+        core_mid = max(core_min, min(core_max, text_b_length))
+
+        # Widen the context so a match is less likely to be clipped at either end.
+        extra_length = max(4, int(text_b_length * 0.08))
+        text_a_length = len(self.text_a)
+        opened_min = min(text_a_length, core_min + extra_length * 2)
+        opened_mid = min(text_a_length, core_mid + extra_length * 2)
+        opened_max = min(text_a_length, core_max + extra_length * 2)
+
+        coarse_stride = max(1, core_mid // 6)
+        refine_radius = max(2, coarse_stride * 3)
+        length_step = max(1, (core_max - core_min) // 8)
+
+        return WindowPlan(
+            core_min_length=core_min,
+            core_mid_length=core_mid,
+            core_max_length=core_max,
+            opened_min_length=opened_min,
+            opened_mid_length=opened_mid,
+            opened_max_length=opened_max,
+            extra_length=extra_length,
+            coarse_stride=coarse_stride,
+            refine_radius=refine_radius,
+            length_step=length_step,
+        )
+
+    def _is_timeout(self, start_time: float, timeout_limit: float) -> bool:
+        return (time.time() - start_time) > timeout_limit
+
+    def _make_window(
+        self, window_start: int, core_length: int, extra_length: int
+    ) -> tuple[str, int]:
+        text_a_length = len(self.text_a)
+        core_end = min(text_a_length, window_start + core_length)
+        opened_start = max(0, window_start - extra_length)
+        opened_end = min(text_a_length, core_end + extra_length)
+        return self.text_a[opened_start:opened_end], (opened_end - 1)
+
+    def _build_length_candidates(self, plan: WindowPlan) -> list[int]:
+        range_size = plan.core_max_length - plan.core_min_length
+        if range_size <= 14:
+            return list(range(plan.core_min_length, plan.core_max_length + 1))
+
+        candidates: set[int] = {
+            plan.core_min_length,
+            plan.core_mid_length,
+            plan.core_max_length,
+        }
+        for length in range(
+            plan.core_min_length,
+            plan.core_max_length + 1,
+            plan.length_step,
+        ):
+            candidates.add(length)
+        return sorted(candidates)
+
+    def _collect_coarse_starts(
+        self,
+        text_b: str,
+        search_start_pos: int,
+        plan: WindowPlan,
+        start_time: float,
+        timeout_limit: float,
+    ) -> tuple[list[int], bool]:
+        text_a_length = len(self.text_a)
+        if search_start_pos >= text_a_length:
+            return [], False
+
+        max_candidates = min(
+            48, max(10, text_a_length // max(80, plan.core_mid_length * 2))
+        )
+        candidate_heap: list[tuple[float, int]] = []
+        forced_starts = {
+            search_start_pos,
+            max(search_start_pos, text_a_length - plan.core_mid_length),
+        }
+
+        for forced_start in forced_starts:
+            window, _ = self._make_window(
+                forced_start,
+                plan.core_mid_length,
+                plan.extra_length,
+            )
+            score = fuzz.WRatio(text_b, window)
+            heapq.heappush(candidate_heap, (score, forced_start))
+
+        for window_start in range(search_start_pos, text_a_length, plan.coarse_stride):
+            if self._is_timeout(start_time, timeout_limit):
+                return [], True
+
+            window, _ = self._make_window(
+                window_start,
+                plan.core_mid_length,
+                plan.extra_length,
+            )
+            score = fuzz.WRatio(text_b, window)
+            if len(candidate_heap) < max_candidates:
+                heapq.heappush(candidate_heap, (score, window_start))
+            elif score > candidate_heap[0][0]:
+                heapq.heapreplace(candidate_heap, (score, window_start))
+
+        # Walk candidate starts in ascending position order. Refinement keeps the
+        # highest score, so ordering only decides ties, and a tie must go to the
+        # earliest position: a later occurrence would push last_search_end_pos to
+        # the end of text A and starve the following chunk of search space.
+        starts = [item[1] for item in sorted(candidate_heap, key=lambda item: item[1])]
+        return list(dict.fromkeys(starts)), False
+
+    def _calculate_similarity(
+        self, text_b: str, window_text: str, best_similarity: float
+    ) -> float:
+        weighted_score = fuzz.WRatio(text_b, window_text)
+        floor_score = max(
+            best_similarity * 100.0 - 10.0,
+            self.similarity_threshold * 100.0 - 20.0,
+            30.0,
+        )
+        if weighted_score < floor_score:
+            return weighted_score / 100.0
+
+        ratio_score = fuzz.ratio(text_b, window_text)
+        partial_score = fuzz.partial_ratio(text_b, window_text)
+        return (
+            ratio_score * 0.50 + weighted_score * 0.35 + partial_score * 0.15
+        ) / 100.0
+
+    @staticmethod
+    def _is_ascii_apostrophe(char: str) -> bool:
+        """Apostrophes used in English contractions."""
+        return char in {"'", "’"}
+
+    def _is_token_join(self, left_index: int, right_index: int) -> bool:
+        """Whether two adjacent characters belong to the same English token."""
+        text_len = len(self.text_a)
+        if left_index < 0 or right_index >= text_len:
+            return False
+
+        left_char = self.text_a[left_index]
+        right_char = self.text_a[right_index]
+
+        if is_ascii_word_char(left_char) and is_ascii_word_char(right_char):
+            return True
+
+        # Keep contractions intact: it|'s, don|'t, I|'m.
+        if self._is_ascii_apostrophe(left_char) and is_ascii_word_char(right_char):
+            left_prev = self.text_a[left_index - 1] if left_index - 1 >= 0 else ""
+            return is_ascii_word_char(left_prev)
+
+        if self._is_ascii_apostrophe(right_char) and is_ascii_word_char(left_char):
+            right_next = (
+                self.text_a[right_index + 1] if right_index + 1 < text_len else ""
+            )
+            return is_ascii_word_char(right_next)
+
+        return False
+
+    @staticmethod
+    def _is_trailing_punctuation_char(char: str) -> bool:
+        """Punctuation characters that should stay attached to the sentence ending."""
+        return char in '.,!?;:)]}"'
+
+    def _extend_trailing_punctuation(self, start: int, end: int) -> int:
+        """Include punctuation that directly follows the end of the matched span."""
+        text_len = len(self.text_a)
+        if end <= start or end >= text_len:
+            return end
+
+        prev_char = self.text_a[end - 1]
+        if not (
+            is_ascii_word_char(prev_char)
+            or self._is_trailing_punctuation_char(prev_char)
+        ):
+            return end
+
+        current = end
+        max_scan = 8
+        scanned = 0
+        while current < text_len and scanned < max_scan:
+            char = self.text_a[current]
+            if self._is_trailing_punctuation_char(char):
+                current += 1
+                scanned += 1
+                continue
+            break
+
+        return current
+
+    def _snap_to_word_boundaries(self, start: int, end: int) -> tuple[int, int]:
+        """Expand the range so that no ASCII word is cut at either boundary."""
+        text_len = len(self.text_a)
+        start = max(0, min(start, text_len))
+        end = max(start, min(end, text_len))
+
+        max_scan = 64
+        left_scan = 0
+        while (
+            start > 0
+            and start < text_len
+            and left_scan < max_scan
+            and self._is_token_join(start - 1, start)
+        ):
+            start -= 1
+            left_scan += 1
+
+        right_scan = 0
+        while (
+            end > 0
+            and end < text_len
+            and right_scan < max_scan
+            and self._is_token_join(end - 1, end)
+        ):
+            end += 1
+            right_scan += 1
+
+        return (start, end)
+
+    def _recover_missing_edges(
+        self,
+        text_b: str,
+        match_start: int,
+        match_end: int,
+    ) -> tuple[str, int, int]:
+        """Realign the boundaries: restore head/tail words and trim window noise."""
+        if match_start < 0 or match_end <= match_start or not text_b:
+            return ("", match_start, match_end)
+
+        original_text = self.text_a[match_start:match_end]
+        if not original_text:
+            return ("", match_start, match_end)
+
+        alignment = fuzz.partial_ratio_alignment(text_b, original_text)
+        if alignment is None:
+            # Keep the original window when alignment fails; never dereference None.
+            return (original_text, match_start, match_end)
+
+        src_start = int(alignment.src_start)
+        src_end = int(alignment.src_end)
+        dest_start = int(alignment.dest_start)
+        dest_end = int(alignment.dest_end)
+
+        # Anchor on the aligned span: drop noise and restore uncovered head/tail words.
+        aligned_start = match_start + dest_start
+        aligned_end = match_start + dest_end
+        candidate_start = aligned_start - src_start
+        candidate_end = aligned_end + (len(text_b) - src_end)
+
+        max_expand = max(10, int(len(text_b) * 0.45))
+        candidate_start = max(match_start - max_expand, candidate_start)
+        candidate_end = min(match_end + max_expand, candidate_end)
+        candidate_start = max(0, candidate_start)
+        candidate_end = min(len(self.text_a), candidate_end)
+        candidate_start, candidate_end = self._snap_to_word_boundaries(
+            candidate_start,
+            candidate_end,
+        )
+        candidate_end = self._extend_trailing_punctuation(
+            candidate_start,
+            candidate_end,
+        )
+
+        if candidate_end <= candidate_start:
+            return (original_text, match_start, match_end)
+
+        candidate_text = self.text_a[candidate_start:candidate_end]
+        if not candidate_text:
+            return (original_text, match_start, match_end)
+
+        base_ratio = fuzz.ratio(text_b, original_text)
+        candidate_ratio = fuzz.ratio(text_b, candidate_text)
+        base_weighted = fuzz.WRatio(text_b, original_text)
+        candidate_weighted = fuzz.WRatio(text_b, candidate_text)
+
+        if (
+            candidate_ratio + 1.0 < base_ratio
+            and candidate_weighted + 1.0 < base_weighted
+        ):
+            return (original_text, match_start, match_end)
+
+        return (candidate_text, candidate_start, candidate_end)
+
+    def _score_full_match_candidate(self, text_b: str, candidate_text: str) -> float:
+        """Score a full-length candidate, damping the partial-match bias."""
+        if not text_b or not candidate_text:
+            return 0.0
+
+        ratio_score = fuzz.ratio(text_b, candidate_text)
+        weighted_score = fuzz.WRatio(text_b, candidate_text)
+        partial_score = fuzz.partial_ratio(text_b, candidate_text)
+        return (
+            ratio_score * 0.55 + weighted_score * 0.35 + partial_score * 0.10
+        ) / 100.0
+
+    def _merge_chunk_matches(
+        self,
+        text_b: str,
+        matched_chunks: list[str],
+        chunk_ranges: list[tuple[int, int]],
+    ) -> tuple[str, float, int]:
+        """Pick between concatenating the chunks and recovering one contiguous span."""
+        concat_match = "".join(matched_chunks)
+        concat_score = self._score_full_match_candidate(text_b, concat_match)
+        concat_end = chunk_ranges[-1][1] - 1 if chunk_ranges else -1
+
+        if not chunk_ranges:
+            return (concat_match, concat_score, concat_end)
+
+        merged_start = min(item[0] for item in chunk_ranges)
+        merged_end = max(item[1] for item in chunk_ranges)
+        if merged_end <= merged_start:
+            return (concat_match, concat_score, concat_end)
+
+        contiguous_match = self.text_a[merged_start:merged_end]
+        if not contiguous_match:
+            return (concat_match, concat_score, concat_end)
+
+        contiguous_match, _, contiguous_end = self._recover_missing_edges(
+            text_b,
+            merged_start,
+            merged_end,
+        )
+        contiguous_score = self._score_full_match_candidate(text_b, contiguous_match)
+        contiguous_last_pos = contiguous_end - 1
+
+        concat_gap = abs(len(concat_match) - len(text_b))
+        contiguous_gap = abs(len(contiguous_match) - len(text_b))
+        length_tolerance = max(6, len(text_b) // 25)
+        prefer_contiguous = (
+            contiguous_score >= concat_score - 0.015
+            and contiguous_gap <= concat_gap + length_tolerance
+        )
+
+        if prefer_contiguous or contiguous_score > concat_score + 0.01:
+            return (contiguous_match, contiguous_score, contiguous_last_pos)
+
+        return (concat_match, concat_score, concat_end)
+
+    def _build_single_debug(
+        self,
+        text_b_length: int,
+        plan: WindowPlan,
+        coarse_candidates: int,
+        evaluated_windows: int,
+        candidate_lengths: int,
+    ) -> dict[str, int]:
+        return {
+            "text_b_length": text_b_length,
+            "core_min": plan.core_min_length,
+            "core_mid": plan.core_mid_length,
+            "core_max": plan.core_max_length,
+            "opened_min": plan.opened_min_length,
+            "opened_mid": plan.opened_mid_length,
+            "opened_max": plan.opened_max_length,
+            "coarse_stride": plan.coarse_stride,
+            "coarse_candidates": coarse_candidates,
+            "candidate_lengths": candidate_lengths,
+            "evaluated_windows": evaluated_windows,
+        }
+
+    def _store_last_debug(self, chunk_debugs: list[dict[str, int]]) -> None:
+        if not chunk_debugs:
+            self.last_match_debug = None
+            return
+
+        self.last_match_debug = WindowDebug(
+            chunk_count=len(chunk_debugs),
+            core_min=min(item["core_min"] for item in chunk_debugs),
+            core_max=max(item["core_max"] for item in chunk_debugs),
+            opened_min=min(item["opened_min"] for item in chunk_debugs),
+            opened_max=max(item["opened_max"] for item in chunk_debugs),
+            coarse_candidates=sum(item["coarse_candidates"] for item in chunk_debugs),
+            evaluated_windows=sum(item["evaluated_windows"] for item in chunk_debugs),
+            chunk_debugs=chunk_debugs,
+        )
+
+    def get_last_window_report(self) -> str:
+        debug = self.last_match_debug
+        if debug is None:
+            return ""
+
+        core_min = debug["core_min"]
+        core_max = debug["core_max"]
+        opened_min = debug["opened_min"]
+        opened_max = debug["opened_max"]
+        chunk_count = debug["chunk_count"]
+        coarse_candidates = debug["coarse_candidates"]
+        evaluated_windows = debug["evaluated_windows"]
+
+        chunk_part = f", chunks: {chunk_count}" if chunk_count > 1 else ""
+        return (
+            f"Window length before expansion: {core_min}~{core_max}, "
+            f"after expansion: {opened_min}~{opened_max}{chunk_part}, "
+            f"coarse candidates: {coarse_candidates}, "
+            f"refined windows: {evaluated_windows}"
+        )
+
+    def _advance_search_position(
+        self,
+        search_start_pos: int,
+        best_core_end: int,
+        best_position: int,
+    ) -> None:
+        """Move the forward cursor to the end of the matched span.
+
+        The winning window core can reach past the text that actually matched, and
+        advancing by its end would skip the true position of the next chunk, so the
+        end of the recovered span caps it.
+        """
+        if best_position < 0:
+            self.last_search_end_pos = max(search_start_pos, best_core_end)
+            return
+
+        limit = best_position + 1
+        if best_core_end >= 0:
+            limit = min(limit, best_core_end)
+        self.last_search_end_pos = max(search_start_pos, limit)
+
+    def _finalize_best(
+        self,
+        text_b: str,
+        search_start_pos: int,
+        best_match: str,
+        best_position: int,
+        best_opened_start: int,
+        best_opened_end: int,
+        best_core_end: int,
+    ) -> tuple[str, int]:
+        """Recover the true span edges, then advance the cursor past the match.
+
+        Shared by the early-exit (perfect score) path and the normal path so both
+        report the same recovered end offset.
+        """
+        if best_opened_start >= 0 and best_opened_end > best_opened_start:
+            best_match, _, best_opened_end = self._recover_missing_edges(
+                text_b,
+                best_opened_start,
+                best_opened_end,
+            )
+            best_position = best_opened_end - 1
+
+        self._advance_search_position(
+            search_start_pos,
+            best_core_end,
+            best_position,
+        )
+        return best_match, best_position
+
+    def _find_best_match_single(
+        self,
+        text_b: str,
+        start_from_last_pos: bool = True,
+        timeout_limit: float | None = None,
+    ) -> tuple[str, float, int, float, dict[str, int]]:
+        """Single-chunk matching: screen candidate start points, then refine locally."""
+        start_time = time.time()
+        if timeout_limit is None:
+            timeout_limit = self.time_threshold
+
+        if timeout_limit <= 0:
+            return ("无匹配文本", 0.0, -1, 0.0, {})
+
+        if not text_b or not self.text_a:
+            return ("无匹配文本", 0.0, -1, time.time() - start_time, {})
+
+        text_b_length = len(text_b)
+        plan = self._build_window_plan(text_b_length)
+        candidate_lengths = self._build_length_candidates(plan)
+
+        search_start_pos = self.last_search_end_pos if start_from_last_pos else 0
+
+        coarse_starts, timed_out = self._collect_coarse_starts(
+            text_b=text_b,
+            search_start_pos=search_start_pos,
+            plan=plan,
+            start_time=start_time,
+            timeout_limit=timeout_limit,
+        )
+
+        state = _WindowSearch()
+        if coarse_starts and not timed_out:
+            state, timed_out = self._refine_candidates(
+                text_b=text_b,
+                search_start_pos=search_start_pos,
+                plan=plan,
+                candidate_lengths=candidate_lengths,
+                coarse_starts=coarse_starts,
+                start_time=start_time,
+                timeout_limit=timeout_limit,
+            )
+
+        search_time = time.time() - start_time
+        debug_info = self._build_single_debug(
+            text_b_length=text_b_length,
+            plan=plan,
+            coarse_candidates=len(coarse_starts),
+            evaluated_windows=state.evaluated_windows,
+            candidate_lengths=len(candidate_lengths),
+        )
+        if timed_out or not coarse_starts or state.similarity == 0.0:
+            return ("无匹配文本", 0.0, -1, search_time, debug_info)
+
+        state.match, state.position = self._finalize_best(
+            text_b,
+            search_start_pos,
+            state.match,
+            state.position,
+            state.opened_start,
+            state.opened_end,
+            state.core_end,
+        )
+        return (state.match, state.similarity, state.position, search_time, debug_info)
+
+    def _refine_candidates(
+        self,
+        text_b: str,
+        search_start_pos: int,
+        plan: WindowPlan,
+        candidate_lengths: list[int],
+        coarse_starts: list[int],
+        start_time: float,
+        timeout_limit: float,
+    ) -> tuple[_WindowSearch, bool]:
+        """Refine around every coarse start, reporting a timeout separately."""
+        text_a_length = len(self.text_a)
+        refine_step = max(1, plan.coarse_stride // 2)
+        max_refine_starts = max(120, len(coarse_starts) * 30)
+        refined_starts: set[int] = set()
+        state = _WindowSearch()
+
+        for coarse_start in coarse_starts:
+            refine_start = max(search_start_pos, coarse_start - plan.refine_radius)
+            refine_end = min(text_a_length - 1, coarse_start + plan.refine_radius)
+            for window_start in range(refine_start, refine_end + 1, refine_step):
+                if len(refined_starts) >= max_refine_starts:
+                    return (state, False)
+                if window_start in refined_starts:
+                    continue
+                if text_a_length - window_start < plan.core_min_length:
+                    continue
+                if self._is_timeout(start_time, timeout_limit):
+                    return (state, True)
+
+                refined_starts.add(window_start)
+                if self._score_window_at_start(
+                    text_b,
+                    window_start,
+                    plan,
+                    candidate_lengths,
+                    state,
+                ):
+                    # A perfect score ends the search; the caller finalizes it.
+                    return (state, False)
+
+        return (state, False)
+
+    def _score_window_at_start(
+        self,
+        text_b: str,
+        window_start: int,
+        plan: WindowPlan,
+        candidate_lengths: list[int],
+        state: _WindowSearch,
+    ) -> bool:
+        """Score every candidate length at one start; True on a perfect hit."""
+        text_a_length = len(self.text_a)
+        for window_length in candidate_lengths:
+            if text_a_length - window_start < window_length:
+                continue
+            current_window, current_last_char_index = self._make_window(
+                window_start, window_length, plan.extra_length
+            )
+            core_end = min(text_a_length, window_start + window_length)
+            opened_start = max(0, window_start - plan.extra_length)
+            opened_end = min(text_a_length, core_end + plan.extra_length)
+            similarity = self._calculate_similarity(
+                text_b,
+                current_window,
+                state.similarity,
+            )
+            state.evaluated_windows += 1
+            if similarity > state.similarity:
+                state.similarity = similarity
+                state.match = current_window
+                state.position = current_last_char_index
+                state.opened_start = opened_start
+                state.opened_end = opened_end
+                state.core_end = core_end
+
+            if similarity >= 1.0:
+                return True
+        return False
+
+    def find_best_match(
+        self, text_b: str, start_from_last_pos: bool = True
+    ) -> tuple[str, float, int, float]:
+        """Find the best match for text B inside text A."""
+        start_time = time.time()
+        self.last_match_debug = None
+        if not text_b or not self.text_a:
+            return ("无匹配文本", 0.0, -1, time.time() - start_time)
+
+        chunk_size = self.chunk_size
+        if len(text_b) <= chunk_size:
+            match, similarity, position, search_time, debug_info = (
+                self._find_best_match_single(
+                    text_b,
+                    start_from_last_pos,
+                    self.time_threshold,
+                )
+            )
+            if debug_info:
+                self._store_last_debug([debug_info])
+            return (match, similarity, position, search_time)
+
+        text_b_chunks = [
+            text_b[i : i + chunk_size] for i in range(0, len(text_b), chunk_size)
+        ]
+        matched_chunks: list[str] = []
+        chunk_ranges: list[tuple[int, int]] = []
+        chunk_similarities: list[float] = []
+        chunk_debugs: list[dict[str, int]] = []
+        last_chunk_end_pos = -1
+
+        for chunk_index, chunk_text in enumerate(text_b_chunks):
+            elapsed = time.time() - start_time
+            remaining_time = self.time_threshold - elapsed
+            if remaining_time <= 0:
+                self._store_last_debug(chunk_debugs)
+                return ("无匹配文本", 0.0, -1, elapsed)
+
+            if chunk_index > 0:
+                # Back off slightly so a deep hit does not skip across sentences.
+                backtrack = max(4, len(chunk_text) // 8)
+                self.last_search_end_pos = max(0, self.last_search_end_pos - backtrack)
+
+            use_last_pos = start_from_last_pos if chunk_index == 0 else True
+            chunk_match, chunk_similarity, chunk_end_pos, _, debug_info = (
+                self._find_best_match_single(
+                    chunk_text,
+                    use_last_pos,
+                    remaining_time,
+                )
+            )
+            if debug_info:
+                chunk_debugs.append(debug_info)
+
+            if chunk_end_pos < 0 or chunk_similarity <= 0.0:
+                self._store_last_debug(chunk_debugs)
+                return ("无匹配文本", 0.0, -1, time.time() - start_time)
+
+            matched_chunks.append(chunk_match)
+            chunk_similarities.append(chunk_similarity)
+            chunk_start_pos = max(0, chunk_end_pos - len(chunk_match) + 1)
+            chunk_ranges.append((chunk_start_pos, chunk_end_pos + 1))
+            last_chunk_end_pos = chunk_end_pos
+
+        merged_match, merged_similarity, merged_end_pos = self._merge_chunk_matches(
+            text_b,
+            matched_chunks,
+            chunk_ranges,
+        )
+        final_similarity = max(
+            sum(chunk_similarities) / len(chunk_similarities),
+            merged_similarity,
+        )
+        final_end_pos = merged_end_pos if merged_end_pos >= 0 else last_chunk_end_pos
+
+        self._store_last_debug(chunk_debugs)
+        return (
+            merged_match,
+            final_similarity,
+            final_end_pos,
+            time.time() - start_time,
+        )
+
+
+@dataclass(frozen=True)
+class MatchOutcome:
+    """Everything the window needs after one matching run."""
+
+    text_b: str
+    match: str
+    similarity: float
+    elapsed: float
+    window_report: str
+
+
+def run_match(
+    text_a: str,
+    text_b: str,
+    similarity_threshold: float,
+    time_threshold: float,
+    chunk_size: int,
+    window_width_scale: float,
+) -> MatchOutcome:
+    """Run one match and package the result; safe to call off the GUI thread."""
+    matcher = TextMatcher(
+        text_a,
+        similarity_threshold,
+        time_threshold,
+        chunk_size,
+        window_width_scale,
+    )
+    best_match, similarity, _, elapsed = matcher.find_best_match(text_b)
+    return MatchOutcome(
+        text_b=text_b,
+        match=best_match.lstrip(" "),
+        similarity=similarity,
+        elapsed=elapsed,
+        window_report=matcher.get_last_window_report(),
+    )

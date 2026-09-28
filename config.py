@@ -66,7 +66,7 @@ DEFAULT_APP_CONFIG: AppConfig = {
     "matcher": {
         "similarity_threshold": 0.8,
         "time_threshold": 20.0,
-        "chunk_size": 200,
+        "chunk_size": 100,
         "candidate_window_width_percent": 100,
     },
     "ui": {

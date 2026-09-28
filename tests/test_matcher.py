@@ -3,11 +3,14 @@
 Two ordering bugs used to make chunked matching give up on texts that were
 plainly present in the reference document. Both are pinned here by behaviour,
 not by implementation detail.
+
+Imported straight from ``matcher`` on purpose: the algorithm layer carries no
+PySide6 dependency, so this file runs without a Qt install.
 """
 
 import unittest
 
-from main import TextMatcher
+from matcher import TextMatcher, is_ascii_word_char, is_word_boundary
 
 FILLER = (
     "The quick brown fox jumps over the lazy dog while the afternoon sun drifts "
@@ -146,7 +149,14 @@ class DuplicatedPassageTests(unittest.TestCase):
 
 
 class SearchPositionTests(unittest.TestCase):
-    """_advance_search_position() must never walk past the recovered match."""
+    """_advance_search_position() must never walk past the recovered match.
+
+    Deliberately white-box. The fix it pins has no observable effect on the
+    current pipeline - measured by reverting the method to its pre-fix form,
+    which left every cell of the position x chunk matrix, the repeated-text
+    cases and 400+ randomised runs identical - so a behavioural test would lock
+    nothing while looking like coverage.
+    """
 
     def setUp(self):
         self.matcher = make_matcher("x" * 500, 200)
@@ -178,6 +188,119 @@ class SearchPositionTests(unittest.TestCase):
             search_start_pos=5, best_core_end=-1, best_position=25
         )
         self.assertEqual(self.matcher.last_search_end_pos, 26)
+
+
+class ChunkedWalkTailTests(unittest.TestCase):
+    """A duplicated tail must not capture the chunk walk.
+
+    The cursor used to advance by the winning window's core end instead of the
+    recovered match end, which pushed it past the true span; the next chunk then
+    had only the tail left to search and settled for garbage there. Both cases
+    below are black-box: they only look at what ``find_best_match`` returns.
+    """
+
+    ECHO = (
+        "Cotcher matches the clipboard text against a reference document and then "
+        "highlights every shared English word in bold red. "
+    )
+
+    def assert_no_overshoot(self, text_a: str, text_b: str, chunk_size: int):
+        true_end = text_a.find(text_b) + len(text_b) - 1
+        matcher = make_matcher(text_a, chunk_size)
+        match, similarity, end_pos, _ = matcher.find_best_match(text_b)
+        self.assertGreaterEqual(similarity, THRESHOLD)
+        self.assertIn(text_b, match)
+        self.assertLessEqual(end_pos, true_end)
+        # still the chunked path, not a quiet fallback to single-block matching
+        self.assertIn(", chunks:", matcher.get_last_window_report())
+
+    def test_the_first_occurrence_beats_an_echoing_tail(self):
+        text_a = self.ECHO * 20 + TARGET + self.ECHO * 40
+        for chunk_size in (60, 100, 120):
+            with self.subTest(chunk_size=chunk_size):
+                self.assert_no_overshoot(text_a, TARGET, chunk_size)
+
+    def test_target_near_the_five_percent_mark_at_a_hundred_char_chunk(self):
+        # Chunk size 100 is the combination the recorded overshoot reproduced
+        # with; the matrix in ChunkWalkMatrixTests no longer covers it.
+        self.assert_no_overshoot(build_document(5), TARGET, 100)
+
+
+class WordTokenPredicateTests(unittest.TestCase):
+    """The matcher and the highlighter must agree on what a word character is.
+
+    They used to disagree about the underscore: the token walk counted it as part
+    of a word while the highlighter's boundary check did not, so ``the_var`` had
+    its first three characters highlighted as the whole word ``the``. Both now
+    call one predicate.
+    """
+
+    def test_letters_digits_and_underscore_are_word_characters(self):
+        for char in ("a", "Z", "7", "_"):
+            with self.subTest(char=char):
+                self.assertTrue(is_ascii_word_char(char))
+
+    def test_separators_non_ascii_and_apostrophes_are_not(self):
+        for char in (" ", ".", "-", "'", "é", "中"):
+            with self.subTest(char=char):
+                self.assertFalse(is_ascii_word_char(char))
+
+    def test_a_word_glued_to_an_underscore_is_not_a_whole_word(self):
+        self.assertFalse(is_word_boundary("the_var", 0, 3))
+        self.assertFalse(is_word_boundary("var_the", 4, 7))
+
+    def test_separated_words_are_whole_words(self):
+        self.assertTrue(is_word_boundary("the var", 0, 3))
+        self.assertTrue(is_word_boundary("the var", 4, 7))
+        self.assertTrue(is_word_boundary("the", 0, 3))
+
+
+class NoMatchContractTests(unittest.TestCase):
+    """The no-match contract: a sentinel string with a zero similarity.
+
+    The sentinel cannot be told apart from real content by text alone, so callers
+    have to key off ``similarity`` / ``end_pos``. R19 replaces this with an
+    explicit ``MatchResult``; until then this test pins what the contract is.
+    """
+
+    SENTINEL = "无匹配文本"
+    TEXT_A = "The harbour is quiet in winter and the ferry waits for nobody. " * 40
+
+    def test_a_chunked_run_without_a_match_returns_the_sentinel(self):
+        matcher = make_matcher(self.TEXT_A, 50)
+        text_b = "1234567890" * 24  # disjoint from text A: every chunk scores zero
+        match, similarity, end_pos, _ = matcher.find_best_match(text_b)
+        self.assertEqual((match, similarity, end_pos), (self.SENTINEL, 0.0, -1))
+
+    def test_a_single_block_run_without_a_match_returns_the_sentinel(self):
+        matcher = make_matcher(self.TEXT_A, 500)
+        match, similarity, end_pos, _ = matcher.find_best_match("1234567890")
+        self.assertEqual((match, similarity, end_pos), (self.SENTINEL, 0.0, -1))
+
+    def test_empty_text_b_returns_the_sentinel(self):
+        matcher = make_matcher(self.TEXT_A, 500)
+        match, similarity, end_pos, _ = matcher.find_best_match("")
+        self.assertEqual((match, similarity, end_pos), (self.SENTINEL, 0.0, -1))
+
+
+class ChunkInterruptionTests(unittest.TestCase):
+    """A spent time budget must stop the walk instead of returning junk."""
+
+    TEXT_A = "The harbour is quiet in winter and the ferry waits for nobody. " * 60
+
+    def test_a_spent_budget_stops_the_chunked_walk_before_any_window(self):
+        text_b = self.TEXT_A[:1200]  # longer than the chunk, so the walk starts
+        matcher = TextMatcher(self.TEXT_A, THRESHOLD, 0.0, 100, 1.0)
+        match, similarity, end_pos, _ = matcher.find_best_match(text_b)
+        self.assertEqual((match, similarity, end_pos), ("无匹配文本", 0.0, -1))
+        # an empty report means no window was ever scored, which separates the
+        # interruption from a finished search that simply found nothing
+        self.assertEqual(matcher.get_last_window_report(), "")
+
+    def test_a_spent_budget_stops_a_single_block_run_too(self):
+        matcher = TextMatcher(self.TEXT_A, THRESHOLD, 0.0, 500, 1.0)
+        match, similarity, end_pos, _ = matcher.find_best_match("quiet in winter")
+        self.assertEqual((match, similarity, end_pos), ("无匹配文本", 0.0, -1))
 
 
 if __name__ == "__main__":

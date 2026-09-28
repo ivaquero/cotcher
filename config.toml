@@ -20,7 +20,7 @@ similarity_threshold = 0.8
 time_threshold = 20.0
 
 # Text B is split into chunks beyond this length. Range 50 ~ 2000
-chunk_size = 200
+chunk_size = 100
 
 # Candidate window width factor as an integer percentage; 100 disables scaling.
 # Range 50 ~ 200

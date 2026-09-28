@@ -10,7 +10,7 @@ QApplication is needed.
 import time
 import unittest
 
-from main import ClipboardMonitor
+from clipboard import ClipboardMonitor
 
 
 class SuppressionStateTests(unittest.TestCase):

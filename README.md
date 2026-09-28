@@ -205,7 +205,7 @@ Window length before expansion: X~Y, after expansion: A~B, chunks: N, coarse can
 - 运行依赖：`pyside6-essentials`、`rapidfuzz`
 - 打包依赖：`pyinstaller`
 
-工程用 uv 管理，依赖声明见 `pyproject.toml`。
+工程用 uv 管理，依赖声明见 `pyproject.toml`，锁定版本见 `uv.lock`。
 
 ### 安装
 
@@ -229,7 +229,7 @@ uv run python main.py
 2. 包内内置的副本（由 `build.py` 的 `--add-data=config.toml:.` 写入；onefile 下解包到临时目录，退出即删）
 3. 源码运行时的仓库根目录
 
-三级都取不到时回退到 `config.py` 内置的 `DEFAULT_APP_CONFIG`。键缺失、拼写错误或取值越界都会回退同名默认值并在控制台打印提示，不会抛异常；界面上的改动只对当前运行生效，**不会写回**本文件。
+三级都取不到时回退到 `config.py` 内置的 `DEFAULT_APP_CONFIG`。键缺失、拼写错误或取值越界都会回退同名默认值并记入日志文件（见「日志」一节），不会抛异常；界面上的改动只对当前运行生效，**不会写回**本文件。
 
 | 键                             | 表      | 范围        | 默认  | 说明                                          |
 | ------------------------------ | ------- | ----------- | ----- | --------------------------------------------- |
@@ -250,6 +250,18 @@ uv run python main.py
 `similarity_threshold` 用比值而非百分数：`0.8` 对应界面的 `80%`；写成 `80` 会被钳制为 `1.00`，只打印提示、不做静默换算。`min_width` / `min_height` 是折叠而非钳制：取值大于 `width` / `height` 时按后者生效。
 
 `config.toml` 与 `config.py` 的 `DEFAULT_APP_CONFIG` 是并列的两份默认值来源，必须保持同步——测试会断言二者相等。
+
+## 日志
+
+诊断写入可执行文件同级的 `cotcher.log`，源码运行时为仓库根目录。文件按 512 KiB 轮转，保留 3 份历史文件。
+
+打包产物用 `--windowed`，PyInstaller 在该模式下把 `sys.stdout` / `sys.stderr` 置为 `None`，内建 `print()` 会静默丢弃——这份文件因此是 GUI 版本唯一的事后线索。记录内容：
+
+- `config.toml` 读取失败，以及每个键的越界钳制与类型回退
+- 剪切板轮询异常、自动粘贴失败
+- 匹配过程异常与结果渲染异常（含堆栈）
+
+每行格式为 `时间 级别 记录器: 消息`。日志路径不可写时（例如只读安装目录）记录会被丢弃，程序照常启动。
 
 ## 打包
 
@@ -321,10 +333,10 @@ python .\build.py
 
 ## 持续集成
 
-| 工作流        | 触发条件                                               | 内容                                                                                          |
-| ------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `ci.yml`      | 推送到 `main`/`develop`（`v*` 标签除外）、PR 到 `main` | 在 windows-latest 与 macos-latest 矩阵上执行 `uv sync`、回归测试与 `uv run python build.py`   |
-| `release.yml` | 推送 `v*` 标签或手动触发                               | 创建 Release，分别在 Windows 与 macOS 构建并上传 `cotcher-windows.zip` 与 `cotcher-macos.dmg` |
+| 工作流        | 触发条件                                               | 内容                                                                                                 |
+| ------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `ci.yml`      | 推送到 `main`/`develop`（`v*` 标签除外）、PR 到 `main` | 在 windows-latest 与 macos-latest 矩阵上执行 `uv sync --locked`、回归测试与 `uv run python build.py` |
+| `release.yml` | 推送 `v*` 标签或手动触发                               | 创建 Release，分别在 Windows 与 macOS 构建并上传 `cotcher-windows.zip` 与 `cotcher-macos.dmg`        |
 
 两个工作流均固定 Python 3.14。
 
@@ -336,7 +348,7 @@ python .\build.py
 uv run python -m unittest discover -s tests -t .
 ```
 
-`tests/test_config.py` 覆盖默认值、越界钳制、类型回退，以及 `config.toml` 的查找顺序（可执行文件同级 → `_MEIPASS` → 内置默认值）。它只 import `config`，**不需要 PySide6**，因此可以直接用系统解释器运行：
+`tests/test_config.py` 覆盖默认值、越界钳制、类型回退、日志落盘，以及 `config.toml` 与 `cotcher.log` 的查找顺序（可执行文件同级 → `_MEIPASS` → 内置默认值）。它只 import `config`，**不需要 PySide6**，因此可以直接用系统解释器运行：
 
 ```bash
 python -m unittest tests.test_config
@@ -361,6 +373,7 @@ cotcher/
 │   ├── test_clipboard.py          # 自复制抑制状态机回归测试，无需 QApplication
 │   └── test_matcher.py            # 分块匹配回归测试
 ├── pyproject.toml                 # 项目元数据、依赖与 ruff 配置
+├── uv.lock                        # uv 锁定文件
 ├── assets/
 │   ├── icon.svg                   # 源图标（窗口图标，兼 macOS .icns 生成源）
 │   ├── icon.icns                  # macOS 图标

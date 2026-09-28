@@ -2,6 +2,7 @@
 """Cotcher main program - text matching tool."""
 
 import heapq
+import logging
 import os
 import re
 import subprocess
@@ -51,8 +52,10 @@ from PySide6.QtWidgets import (
 )
 from rapidfuzz import fuzz
 
-from config import load_app_config
+from config import LOGGER_NAME, configure_logging, load_app_config
 from paths import resolve_asset_path
+
+logger = logging.getLogger(f"{LOGGER_NAME}.main")
 
 
 class FlowLayout(QLayout):
@@ -1025,7 +1028,8 @@ class MatchTask(QRunnable):
                 self.chunk_size,
                 self.window_width_scale,
             )
-        except Exception as error:  # noqa: BLE001 - raised again on the GUI thread
+        except Exception as error:  # Re-raised on the GUI thread, so log it here
+            logger.exception("Match failed")
             outcome = error
         self.signals.finished.emit(outcome)
 
@@ -1073,8 +1077,8 @@ class ClipboardMonitor(QObject):
                 return
 
             self.text_detected.emit(text)
-        except Exception as e:  # noqa: BLE001 - a failed poll must not break the loop
-            print(f"Clipboard monitor error: {e}")
+        except Exception:  # A failed poll must not break the loop
+            logger.exception("Clipboard monitor poll failed")
 
     def _is_suppressed_text(self, text: str) -> bool:
         """Ignore clipboard content written by this program itself."""
@@ -1533,8 +1537,8 @@ class MainWindow(QMainWindow):
                 user32.keybd_event(vk_v, 0, keyeventf_keyup, 0)
                 user32.keybd_event(vk_control, 0, keyeventf_keyup, 0)
                 return True
-        except Exception as error:  # noqa: BLE001 - shortcut injection failed
-            print(f"Auto paste failed: {error!s}")
+        except Exception:  # Injection is best-effort, the caller only needs a bool
+            logger.exception("Auto paste failed")
             return False
 
         return False
@@ -1665,7 +1669,8 @@ class MainWindow(QMainWindow):
                     f"{self.status_label.text()} | {outcome.window_report}"
                 )
 
-        except Exception as e:  # noqa: BLE001 - GUI boundary guard keeps the UI alive
+        except Exception as e:  # GUI boundary guard keeps the UI alive
+            logger.exception("Failed to render the match result")
             QMessageBox.critical(self, "错误", f"匹配过程中出现错误:\n{e!s}")
             self.status_label.setText("Status: Match failed")
 
@@ -1761,6 +1766,7 @@ class MainWindow(QMainWindow):
 
 def main():
     """Entry point."""
+    configure_logging()
     app = QApplication(sys.argv)
 
     # Set the application style

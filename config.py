@@ -1,14 +1,23 @@
 """Application configuration: built-in defaults plus config.toml overrides."""
 
+import logging
 import sys
 import tomllib
 from collections.abc import Mapping
+from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import TypedDict
 
 from paths import resolve_asset_path
 
 APP_CONFIG_FILENAME = "config.toml"
+
+LOGGER_NAME = "cotcher"
+LOG_FILENAME = "cotcher.log"
+LOG_MAX_BYTES = 512 * 1024
+LOG_BACKUP_COUNT = 3
+
+logger = logging.getLogger(f"{LOGGER_NAME}.config")
 
 
 class MatcherConfig(TypedDict):
@@ -84,7 +93,7 @@ def _config_table(source: Mapping[str, object], key: str) -> Mapping[str, object
     if isinstance(value, dict):
         return value
     if value is not None:
-        print(f"Config section [{key}] is not a table: {value!r}")
+        logger.warning("Config section [%s] is not a table: %r", key, value)
     return {}
 
 
@@ -99,14 +108,20 @@ def _read_number(
     value = source.get(key, default)
     # bool subclasses int, so it must be excluded first, or true / false become 1 / 0
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        print(f"Config value {key} has unexpected type: {value!r}, using {default!r}")
+        logger.warning(
+            "Config value %s has unexpected type: %r, using %r", key, value, default
+        )
         return default
 
     clamped = min(high, max(low, value))
     if clamped != value:
-        print(
-            f"Config value {key} = {value!r} out of [{low}, {high}], "
-            f"clamped to {clamped!r}"
+        logger.warning(
+            "Config value %s = %r out of [%s, %s], clamped to %r",
+            key,
+            value,
+            low,
+            high,
+            clamped,
         )
     return clamped
 
@@ -130,7 +145,9 @@ def _read_bool(source: Mapping[str, object], key: str, default: bool) -> bool:
     value = source.get(key, default)
     if isinstance(value, bool):
         return value
-    print(f"Config value {key} has unexpected type: {value!r}, using {default!r}")
+    logger.warning(
+        "Config value %s has unexpected type: %r, using %r", key, value, default
+    )
     return default
 
 
@@ -143,6 +160,48 @@ def config_file_path() -> Path:
     return Path(resolve_asset_path(APP_CONFIG_FILENAME))
 
 
+def log_file_path() -> Path:
+    """Locate cotcher.log: beside the executable, else beside this module."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).parent / LOG_FILENAME
+    return Path(resolve_asset_path(LOG_FILENAME))
+
+
+def configure_logging() -> None:
+    """Send diagnostics to a rotating log file.
+
+    A PyInstaller ``--windowed`` build has no ``sys.stdout`` and no
+    ``sys.stderr`` at all, so a file is the only place a released build can
+    leave a trace. Calling this twice is a no-op, and a log path that cannot be
+    created disables logging instead of keeping the window from opening.
+    """
+    root = logging.getLogger(LOGGER_NAME)
+    if root.handlers:
+        return
+
+    handler: logging.Handler
+    try:
+        path = log_file_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handler = RotatingFileHandler(
+            path,
+            maxBytes=LOG_MAX_BYTES,
+            backupCount=LOG_BACKUP_COUNT,
+            encoding="utf-8",
+        )
+    except OSError:
+        # A read-only install directory must not stop the program from starting
+        handler = logging.NullHandler()
+
+    handler.setFormatter(
+        logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s")
+    )
+    root.setLevel(logging.INFO)
+    root.addHandler(handler)
+    # The application owns this logger; do not echo the records into the root one
+    root.propagate = False
+
+
 def load_app_config() -> AppConfig:
     """Read config.toml, clamping each key; fall back to the built-in defaults."""
     path = config_file_path()
@@ -151,9 +210,9 @@ def load_app_config() -> AppConfig:
         try:
             source = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-            print(f"Failed to read config file {path}: {error!s}")
+            logger.error("Failed to read config file %s: %s", path, error)
     else:
-        print(f"Config file not found at {path}, using built-in defaults")
+        logger.warning("Config file not found at %s, using built-in defaults", path)
 
     defaults = DEFAULT_APP_CONFIG
     matcher_source = _config_table(source, "matcher")

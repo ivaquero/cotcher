@@ -6,7 +6,7 @@ whole point of the split is that this file runs with no PySide6 installed.
 """
 
 import contextlib
-import io
+import logging
 import os
 import sys
 import tempfile
@@ -30,6 +30,35 @@ def frozen_at(root: Path):
         mock.patch.object(sys, "_MEIPASS", str(meipass), create=True),
     ):
         yield root
+
+
+class _CaptureHandler(logging.Handler):
+    """Collect emitted messages instead of writing them anywhere."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.messages: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.messages.append(record.getMessage())
+
+
+@contextlib.contextmanager
+def capture_log():
+    """Capture whatever the configuration layer logs, and silence the rest."""
+    handler = _CaptureHandler()
+    target = logging.getLogger(config.LOGGER_NAME)
+    previous_level, previous_propagate = target.level, target.propagate
+    target.addHandler(handler)
+    target.setLevel(logging.DEBUG)
+    # Without this the records reach the root logger and print to stderr
+    target.propagate = False
+    try:
+        yield handler.messages
+    finally:
+        target.removeHandler(handler)
+        target.setLevel(previous_level)
+        target.propagate = previous_propagate
 
 
 class ConfigFileLookupTests(unittest.TestCase):
@@ -66,16 +95,15 @@ class LoadAppConfigTests(unittest.TestCase):
         self.addCleanup(stack.close)
 
     def load(self, text: str | None):
-        """Write ``text`` as the config file and return (loaded config, stdout)."""
+        """Write ``text`` as the config file and return (loaded config, log text)."""
         target = self.root / config.APP_CONFIG_FILENAME
         if text is None:
             target.unlink(missing_ok=True)
         else:
             target.write_text(text, encoding="utf-8")
-        buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer):
+        with capture_log() as messages:
             loaded = config.load_app_config()
-        return loaded, buffer.getvalue()
+        return loaded, "\n".join(messages)
 
     def test_missing_file_falls_back_to_defaults(self):
         loaded, log = self.load(None)
@@ -212,6 +240,63 @@ class LoadAppConfigTests(unittest.TestCase):
         self.assertIn("is not a table", log)
 
 
+class LoggingSetupTests(unittest.TestCase):
+    """Diagnostics must land in a file: a windowed build has no stdout at all."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.addCleanup(self._reset_logging)
+
+    def _reset_logging(self):
+        """Undo configure_logging() so the next test starts from a clean slate."""
+        target = logging.getLogger(config.LOGGER_NAME)
+        for handler in list(target.handlers):
+            target.removeHandler(handler)
+            handler.close()
+        target.setLevel(logging.NOTSET)
+        target.propagate = True
+
+    def test_log_file_sits_beside_the_executable_when_frozen(self):
+        with frozen_at(self.root):
+            self.assertEqual(config.log_file_path(), self.root / config.LOG_FILENAME)
+
+    def test_log_file_sits_next_to_the_module_for_a_source_run(self):
+        with mock.patch.object(sys, "frozen", False, create=True):
+            path = config.log_file_path()
+        self.assertEqual(path.parent, Path(os.path.abspath(config.__file__)).parent)
+        self.assertEqual(path.name, config.LOG_FILENAME)
+
+    def test_records_are_written_to_the_log_file(self):
+        with frozen_at(self.root):
+            config.configure_logging()
+            config.logger.warning("probe %s", "message")
+        text = (self.root / config.LOG_FILENAME).read_text(encoding="utf-8")
+        self.assertIn("probe message", text)
+        self.assertIn("WARNING", text)
+        self.assertIn(config.logger.name, text)
+
+    def test_configure_logging_is_idempotent(self):
+        with frozen_at(self.root):
+            config.configure_logging()
+            config.configure_logging()
+            handlers = logging.getLogger(config.LOGGER_NAME).handlers
+        self.assertEqual(len(handlers), 1)
+
+    def test_unusable_log_path_falls_back_to_a_null_handler(self):
+        # A file where the directory should be: mkdir() refuses, logging gives up
+        blocker = self.root / "not-a-directory"
+        blocker.write_text("", encoding="utf-8")
+        with mock.patch.object(
+            config, "log_file_path", return_value=blocker / config.LOG_FILENAME
+        ):
+            config.configure_logging()
+            handlers = logging.getLogger(config.LOGGER_NAME).handlers
+            self.assertEqual(len(handlers), 1)
+            self.assertIsInstance(handlers[0], logging.NullHandler)
+
+
 class ShippedConfigTests(unittest.TestCase):
     """The shipped config.toml must stay in sync with DEFAULT_APP_CONFIG."""
 
@@ -220,14 +305,13 @@ class ShippedConfigTests(unittest.TestCase):
         # would still compare defaults against defaults, so state the intent.
         with mock.patch.object(sys, "frozen", False, create=True):
             self.assertTrue(config.config_file_path().is_file())
-        buffer = io.StringIO()
         with (
             mock.patch.object(sys, "frozen", False, create=True),
-            contextlib.redirect_stdout(buffer),
+            capture_log() as messages,
         ):
             loaded = config.load_app_config()
         self.assertEqual(loaded, config.DEFAULT_APP_CONFIG)
-        self.assertEqual(buffer.getvalue(), "")
+        self.assertEqual(messages, [])
 
 
 if __name__ == "__main__":

@@ -8,6 +8,8 @@ __pycache__/
 .ruff_cache
 .venv/
 *.lock
+# uv.lock is tracked on purpose: CI installs with --locked to stay reproducible
+!uv.lock
 *.log
 *.pyc
 *.pyd

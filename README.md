@@ -113,6 +113,8 @@ ratio × 0.50 + WRatio × 0.35 + partial_ratio × 0.15
 - 任一块找不到匹配，或剩余时间不足，整体判定无匹配
 - 全部块命中后，在「各块结果直接拼接」与「连续区间（最小起点 → 最大终点，经边界恢复）」之间择优；最终相似度取「各块相似度均值」与「合并结果相似度」的较大者
 
+候选起点按位置升序精筛，评分并列时归给最早的位置——同分若判给靠后的出现位置，指针会一次推到文本末尾，使后续块失去搜索空间。
+
 合并阶段的整体评分采用另一组权重：`ratio × 0.55 + WRatio × 0.35 + partial_ratio × 0.10`，比精筛阶段更弱化 partial 匹配的偏置。
 
 ### 边界恢复
@@ -126,7 +128,7 @@ ratio × 0.50 + WRatio × 0.35 + partial_ratio × 0.15
 
 ### 位置推进
 
-命中后搜索位置推进到最佳窗口的结束位置，下一次匹配默认从该位置继续，形成顺序推进的匹配序列。
+命中后搜索位置推进到**恢复后的匹配末端**；若窗口 core 末端更靠前，则取 core 末端，并且不会回退到本次搜索起点之前。下一次匹配默认从该位置继续，形成顺序推进的匹配序列。
 
 ## 界面说明
 
@@ -279,17 +281,40 @@ python .\build.py
 
 | 工作流        | 触发条件                                               | 内容                                                                                          |
 | ------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
-| `ci.yml`      | 推送到 `main`/`develop`（`v*` 标签除外）、PR 到 `main` | 在 windows-latest 与 macos-latest 矩阵上执行 `uv sync` 与 `uv run python build.py`            |
+| `ci.yml`      | 推送到 `main`/`develop`（`v*` 标签除外）、PR 到 `main` | 在 windows-latest 与 macos-latest 矩阵上执行 `uv sync`、回归测试与 `uv run python build.py`   |
 | `release.yml` | 推送 `v*` 标签或手动触发                               | 创建 Release，分别在 Windows 与 macOS 构建并上传 `cotcher-windows.zip` 与 `cotcher-macos.dmg` |
 
 两个工作流均固定 Python 3.14。
+
+## 测试
+
+配置层与分块匹配各有一份回归测试，放在 `tests/`，用标准库 `unittest`，不引入额外依赖：
+
+```bash
+uv run python -m unittest discover -s tests -t .
+```
+
+`tests/test_config.py` 覆盖默认值、越界钳制、类型回退，以及 `config.toml` 的查找顺序（可执行文件同级 → `_MEIPASS` → 内置默认值）。它只 import `config`，**不需要 PySide6**，因此可以直接用系统解释器运行：
+
+```bash
+python -m unittest tests.test_config
+```
+
+`tests/test_matcher.py` 覆盖分块匹配的位置推进与重复内容场景，需要项目依赖。其中一项标记为 `expectedFailure`，记录了一个尚未修复的边界情形：文本A由同一条语句均匀重复时，满分窗口可能先落在尾部，把后续块挤出搜索空间。
 
 ## 项目结构
 
 ```text
 cotcher/
 ├── main.py                        # 应用源码：FlowLayout / TextMatcher / ClipboardMonitor / MainWindow
+├── config.py                      # 配置层：内置默认值、config.toml 读取与钳制
+├── paths.py                       # 资源路径解析，源码运行与 onefile 打包通用
+├── config.toml                    # 启动默认值的外部来源，随包分发
 ├── build.py                       # PyInstaller 打包脚本
+├── tests/
+│   ├── __init__.py                # 包标记，unittest 发现据此递归进 tests/
+│   ├── test_config.py             # 配置层回归测试，只依赖标准库
+│   └── test_matcher.py            # 分块匹配回归测试
 ├── pyproject.toml                 # 项目元数据、依赖与 ruff 配置
 ├── uv.lock                        # uv 锁定文件
 ├── assets/

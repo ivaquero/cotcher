@@ -24,7 +24,7 @@ Cotcher（Copy-and-Matcher）是一个剪切板驱动的文本匹配工具：监
    - 相似度 < 阈值：结果区显示 `No sufficiently similar match found`
 5. 匹配成功时把文本C写入剪切板；若已启用 Auto paste，再向当前活动窗口注入粘贴快捷键
 
-检索超时（耗时超过时间阈值）或找不到任何候选起点时，统一返回“无匹配文本”。
+检索超时（耗时超过时间阈值）、文本B为空、或找不到任何候选起点时，一律返回 `found == False` 的结果。有无命中由该标记决定，不再靠比较返回文本是否等于某个哨兵字符串——那条哨兵串与真实内容无法区分，空文本与超时也走同一个分支。
 
 上述流程在程序内部的执行路径如下，按「监听触发」与「检索输出」两段分列两图。
 
@@ -59,9 +59,9 @@ flowchart TD
     SINGLE --> SCORE["两阶段检索，再作边界恢复与评分"]
     MULTI --> SCORE
     SCORE --> FOUND{"超时或未找到候选?"}
-    FOUND -- 是 --> FAIL["结果区显示 无匹配文本"]
+    FOUND -- 是 --> FAIL["结果区显示 No sufficiently similar match found<br/>状态栏记 No match found 与最佳相似度"]
     FOUND -- 否 --> PASS{"相似度 ≥ 阈值?"}
-    PASS -- 否 --> WEAK["结果区显示 No sufficiently similar match found"]
+    PASS -- 否 --> WEAK["结果区同上一分支<br/>状态栏记 Match successful 与相似度"]
     PASS -- 是 --> SHOW["显示文本C<br/>红色加粗高亮相同的英文单词"]
     SHOW --> COPY["文本C 写入剪切板"]
     COPY --> AUTO{"Auto paste 已勾选?"}
@@ -79,6 +79,7 @@ flowchart TD
 
 - 检索在**线程池**中执行（单线程串行），GUI 线程只负责派发请求与渲染结果，长文本B不再冻结窗口
 - 结果经信号回到 GUI 线程后统一渲染——高亮、写剪切板、注入粘贴都只在主线程发生
+- 「判为命中还是未命中、要不要复制、要不要粘贴、状态栏写哪一句」由 `controller.py` 决定；该模块不依赖 Qt，两个副作用（写剪切板、注入粘贴）随调用传入，因此窗口只负责渲染它返回的结果
 - 同一时刻只跑一个匹配：运行期间到达的新文本B**只保留最新一个**，先前结果连同其副作用一并丢弃，因此连续编辑不会积压成队列
 - 关闭窗口时等待在途匹配收敛，等待上限即该次匹配自身的时间阈值
 
@@ -366,20 +367,27 @@ python -m unittest tests.test_matcher
 
 其中一项标记为 `expectedFailure`，记录了一个尚未修复的边界情形：文本A由同一条语句均匀重复时，满分窗口可能先落在尾部，把后续块挤出搜索空间。
 
+`tests/test_controller.py` 覆盖结果判定与四条状态栏文案分支（自动粘贴成功、失败、未启用，以及未命中），同样不依赖 Qt：`MatchController` 的两个副作用以可调用对象注入，测试里换成记录器即可。
+
+```bash
+python -m unittest tests.test_controller
+```
+
 `tests/test_build.py` 覆盖打包脚本的两个 `dist/` 助手（体积统计与冗余文件清理）：它们接受 `dist_dir` 参数以便指向临时目录，清理默认只报告不删除。
 
 ## 项目结构
 
-源码分四层，依赖单向：`main` 依赖四个职责模块与 `config` / `paths`；`clipboard` 与 `paste` 只从 `config` 取日志记录器名；`matcher` 与 `layout` 不 import 本项目的任何模块。
+源码分层且依赖单向：`main` 依赖五个职责模块与 `config` / `paths`；`controller` 只依赖 `matcher` 的数据类型；`clipboard` 与 `paste` 只从 `config` 取日志记录器名；`matcher`、`layout`、`paste` 不 import 本项目的任何模块。
 
 被拆出去的公开名仍由 `main` 重新导出（见其 `__all__`），`from main import TextMatcher` 一直可用。
 
-四个模块一律留在仓库根，不进子包：`resolve_asset_path` 以 `paths.py` 所在目录为基准（打包时替换为 `sys._MEIPASS`），把 `paths.py` 搬进子包会让**源码运行**解析不到 `config.toml` 与 `assets/icon.svg`，而打包版照常工作——这种只在源码运行下暴露的故障极难察觉，因此以「所有模块同处仓库根」为硬约束。
+五个模块一律留在仓库根，不进子包：`resolve_asset_path` 以 `paths.py` 所在目录为基准（打包时替换为 `sys._MEIPASS`），把 `paths.py` 搬进子包会让**源码运行**解析不到 `config.toml` 与 `assets/icon.svg`，而打包版照常工作——这种只在源码运行下暴露的故障极难察觉，因此以「所有模块同处仓库根」为硬约束。
 
 ```text
 cotcher/
 ├── main.py                        # 窗口、线程池桥接与入口：MainWindow / MatchSignals / MatchTask / main()
-├── matcher.py                     # 匹配算法层，不依赖 Qt：TextMatcher / run_match / MatchOutcome
+├── matcher.py                     # 匹配算法层，不依赖 Qt：TextMatcher / run_match / MatchResult / MatchOutcome
+├── controller.py                  # 结果判定与文案策略，不依赖 Qt：MatchController / MatchPresentation
 ├── clipboard.py                   # 剪切板轮询与自复制抑制：ClipboardMonitor
 ├── paste.py                       # 粘贴键注入，按平台分支：auto_paste()
 ├── layout.py                      # 参数行的流式布局：FlowLayout
@@ -392,6 +400,7 @@ cotcher/
 │   ├── test_config.py             # 配置层回归测试，只依赖标准库
 │   ├── test_clipboard.py          # 自复制抑制状态机回归测试，无需 QApplication
 │   ├── test_matcher.py            # 分块匹配回归测试，只需算法层，无 Qt 依赖
+│   ├── test_controller.py         # 结果判定与文案分支回归测试，只需策略层，无 Qt 依赖
 │   └── test_build.py              # 打包脚本 dist/ 助手回归测试
 ├── pyproject.toml                 # 项目元数据、依赖与 ruff 配置
 ├── uv.lock                        # uv 锁定文件

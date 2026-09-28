@@ -8,6 +8,7 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass
+from typing import TypedDict, cast
 
 from PySide6.QtCore import (
     QObject,
@@ -100,7 +101,11 @@ class FlowLayout(QLayout):
         size = QSize()
         for item in self._item_list:
             size = size.expandedTo(item.minimumSize())
-        left, top, right, bottom = self.getContentsMargins()
+        # PySide6 存根把 getContentsMargins 标注为 object，此处按 Qt 契约收窄。
+        left, top, right, bottom = cast(
+            tuple[int, int, int, int],
+            self.getContentsMargins(),
+        )
         size += QSize(left + right, top + bottom)
         return size
 
@@ -115,7 +120,10 @@ class FlowLayout(QLayout):
         return self._smart_spacing(QStyle.PixelMetric.PM_LayoutVerticalSpacing)
 
     def _do_layout(self, rect, test_only):
-        left, top, right, bottom = self.getContentsMargins()
+        left, top, right, bottom = cast(
+            tuple[int, int, int, int],
+            self.getContentsMargins(),
+        )
         effective_rect = rect.adjusted(+left, +top, -right, -bottom)
         x = effective_rect.x()
         y = effective_rect.y()
@@ -128,14 +136,14 @@ class FlowLayout(QLayout):
                 space_x = widget.style().layoutSpacing(
                     QSizePolicy.ControlType.PushButton,
                     QSizePolicy.ControlType.PushButton,
-                    Qt.Horizontal,
+                    Qt.Orientation.Horizontal,
                 )
             space_y = self.verticalSpacing()
             if space_y == -1:
                 space_y = widget.style().layoutSpacing(
                     QSizePolicy.ControlType.PushButton,
                     QSizePolicy.ControlType.PushButton,
-                    Qt.Vertical,
+                    Qt.Orientation.Vertical,
                 )
 
             next_x = x + item.sizeHint().width() + space_x
@@ -155,11 +163,11 @@ class FlowLayout(QLayout):
 
     def _smart_spacing(self, pm):
         parent = self.parent()
-        if parent is None:
-            return -1
-        if parent.isWidgetType():
+        if isinstance(parent, QWidget):
             return parent.style().pixelMetric(pm, None, parent)
-        return parent.spacing()
+        if isinstance(parent, QLayout):
+            return parent.spacing()
+        return -1
 
 
 @dataclass(frozen=True)
@@ -176,6 +184,19 @@ class WindowPlan:
     coarse_stride: int
     refine_radius: int
     length_step: int
+
+
+class WindowDebug(TypedDict):
+    """Aggregated window diagnostics collected by one search run."""
+
+    chunk_count: int
+    before_min: int
+    before_max: int
+    after_min: int
+    after_max: int
+    coarse_candidates: int
+    evaluated_windows: int
+    chunk_debugs: list[dict[str, int]]
 
 
 class TextMatcher:
@@ -197,7 +218,7 @@ class TextMatcher:
             0.2, float(candidate_window_width_scale)
         )
         self.last_search_end_pos = 0
-        self.last_match_debug: dict[str, object] = {}
+        self.last_match_debug: WindowDebug | None = None
 
     def _build_window_plan(self, text_b_length: int) -> WindowPlan:
         """Build window ranges before and after context expansion."""
@@ -448,6 +469,10 @@ class TextMatcher:
             return ("", match_start, match_end)
 
         alignment = fuzz.partial_ratio_alignment(text_b, original_text)
+        if alignment is None:
+            # 无法对齐时保留原窗口，避免解引用空对齐结果。
+            return (original_text, match_start, match_end)
+
         src_start = int(alignment.src_start)
         src_end = int(alignment.src_end)
         dest_start = int(alignment.dest_start)
@@ -573,45 +598,39 @@ class TextMatcher:
 
     def _store_last_debug(self, chunk_debugs: list[dict[str, int]]) -> None:
         if not chunk_debugs:
-            self.last_match_debug = {}
+            self.last_match_debug = None
             return
 
-        before_min = min(item["before_min"] for item in chunk_debugs)
-        before_max = max(item["before_max"] for item in chunk_debugs)
-        after_min = min(item["after_min"] for item in chunk_debugs)
-        after_max = max(item["after_max"] for item in chunk_debugs)
-        self.last_match_debug = {
-            "chunk_count": len(chunk_debugs),
-            "before_min": before_min,
-            "before_max": before_max,
-            "after_min": after_min,
-            "after_max": after_max,
-            "coarse_candidates": sum(
-                item["coarse_candidates"] for item in chunk_debugs
-            ),
-            "evaluated_windows": sum(
-                item["evaluated_windows"] for item in chunk_debugs
-            ),
-            "chunk_debugs": chunk_debugs,
-        }
+        self.last_match_debug = WindowDebug(
+            chunk_count=len(chunk_debugs),
+            before_min=min(item["before_min"] for item in chunk_debugs),
+            before_max=max(item["before_max"] for item in chunk_debugs),
+            after_min=min(item["after_min"] for item in chunk_debugs),
+            after_max=max(item["after_max"] for item in chunk_debugs),
+            coarse_candidates=sum(item["coarse_candidates"] for item in chunk_debugs),
+            evaluated_windows=sum(item["evaluated_windows"] for item in chunk_debugs),
+            chunk_debugs=chunk_debugs,
+        )
 
     def get_last_window_report(self) -> str:
-        if not self.last_match_debug:
+        debug = self.last_match_debug
+        if debug is None:
             return ""
 
-        before_min = int(self.last_match_debug["before_min"])
-        before_max = int(self.last_match_debug["before_max"])
-        after_min = int(self.last_match_debug["after_min"])
-        after_max = int(self.last_match_debug["after_max"])
-        chunk_count = int(self.last_match_debug["chunk_count"])
-        coarse_candidates = int(self.last_match_debug["coarse_candidates"])
-        evaluated_windows = int(self.last_match_debug["evaluated_windows"])
+        before_min = debug["before_min"]
+        before_max = debug["before_max"]
+        after_min = debug["after_min"]
+        after_max = debug["after_max"]
+        chunk_count = debug["chunk_count"]
+        coarse_candidates = debug["coarse_candidates"]
+        evaluated_windows = debug["evaluated_windows"]
 
         chunk_part = f", chunks: {chunk_count}" if chunk_count > 1 else ""
         return (
             f"Window length before expansion: {before_min}~{before_max}, "
             f"after expansion: {after_min}~{after_max}{chunk_part}, "
-            f"coarse candidates: {coarse_candidates}, refined windows: {evaluated_windows}"
+            f"coarse candidates: {coarse_candidates}, "
+            f"refined windows: {evaluated_windows}"
         )
 
     def _find_best_match_single(
@@ -801,7 +820,7 @@ class TextMatcher:
     ) -> tuple[str, float, int, float]:
         """Find the best match from text_a for text_b."""
         start_time = time.time()
-        self.last_match_debug = {}
+        self.last_match_debug = None
         if not text_b or not self.text_a:
             return ("无匹配文本", 0.0, -1, time.time() - start_time)
 
@@ -921,7 +940,7 @@ class ClipboardMonitor(QObject):
                 return
 
             self.text_detected.emit(text)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - 轮询失败不应中断监听循环
             print(f"Clipboard monitor error: {e}")
 
     def _is_suppressed_text(self, text: str) -> bool:
@@ -941,7 +960,7 @@ class ClipboardMonitor(QObject):
         return True
 
     def set_clipboard_text(self, text: str, suppress_next_detect: bool = True) -> bool:
-        """Write clipboard text and optionally suppress the next self-induced detection."""
+        """Write clipboard text and suppress the next self-induced detection."""
         if not text:
             return False
 
@@ -984,7 +1003,10 @@ class MainWindow(QMainWindow):
 
         # 初始化设置
         self.settings = QSettings("Cotcher", "TextMatcher")
-        self.last_directory = self.settings.value("last_directory", "")
+        stored_directory = self.settings.value("last_directory", "")
+        self.last_directory = (
+            stored_directory if isinstance(stored_directory, str) else ""
+        )
         self.match_debounce_timer = QTimer(self)
         self.match_debounce_timer.setSingleShot(True)
         self.match_debounce_timer.setInterval(500)
@@ -1280,7 +1302,7 @@ class MainWindow(QMainWindow):
             self.file_path_label.setText(f"Reference Text: {file_name}")
             self.status_label.setText("Status: File loaded successfully")
             return True
-        except Exception as e:
+        except (OSError, UnicodeDecodeError) as e:
             QMessageBox.critical(self, "Error", f"Failed to read file: {e!s}")
             self.status_label.setText("Status: File load failed")
             return False
@@ -1314,7 +1336,7 @@ class MainWindow(QMainWindow):
 
     def on_always_on_top_changed(self, state):
         """保持最前状态改变."""
-        if state == 2:  # Qt.Checked
+        if state == Qt.CheckState.Checked.value:
             self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
         else:
             self.setWindowFlags(
@@ -1324,7 +1346,7 @@ class MainWindow(QMainWindow):
 
     def on_auto_paste_changed(self, state):
         """自动粘贴开关改变."""
-        self.auto_paste_enabled = state == int(Qt.CheckState.Checked)
+        self.auto_paste_enabled = state == Qt.CheckState.Checked.value
 
     def auto_paste_clipboard(self) -> bool:
         """Trigger paste shortcut in the current active app."""
@@ -1334,11 +1356,14 @@ class MainWindow(QMainWindow):
                     [
                         "/usr/bin/osascript",
                         "-e",
-                        'tell application "System Events" to keystroke "v" '
-                        "using command down",
+                        (
+                            'tell application "System Events" to keystroke "v" '
+                            "using command down"
+                        ),
                     ],
                     capture_output=True,
                     text=True,
+                    check=False,
                 )
                 return result.returncode == 0
 
@@ -1355,7 +1380,7 @@ class MainWindow(QMainWindow):
                 user32.keybd_event(vk_v, 0, keyeventf_keyup, 0)
                 user32.keybd_event(vk_control, 0, keyeventf_keyup, 0)
                 return True
-        except Exception as error:
+        except Exception as error:  # noqa: BLE001 - 快捷键注入失败不应中断 GUI
             print(f"Auto paste failed: {error!s}")
             return False
 
@@ -1407,7 +1432,8 @@ class MainWindow(QMainWindow):
                 # 显示结果
                 self.result_text_edit.setPlainText(best_match)
                 self.status_label.setText(
-                    f"Status: Match successful! Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
+                    "Status: Match successful! "
+                    f"Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
                 )
 
                 # 高亮相同部分
@@ -1442,7 +1468,9 @@ class MainWindow(QMainWindow):
                     "No sufficiently similar match found"
                 )
                 self.status_label.setText(
-                    f"Status: No match found. Best similarity: {similarity:.3f}, Time: {search_time:.3f}s"
+                    "Status: No match found. "
+                    f"Best similarity: {similarity:.3f}, "
+                    f"Time: {search_time:.3f}s"
                 )
 
             if window_report:
@@ -1450,7 +1478,7 @@ class MainWindow(QMainWindow):
                     f"{self.status_label.text()} | {window_report}"
                 )
 
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - GUI 事件边界兜底，避免异常中断界面
             QMessageBox.critical(self, "错误", f"匹配过程中出现错误:\n{e!s}")
             self.status_label.setText("Status: Match failed")
 

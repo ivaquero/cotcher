@@ -36,7 +36,7 @@ def clean_build_files():
 
 
 def analyze_dist_size():
-    """Analyze the size of files in dist directory and provide optimization suggestions."""
+    """Analyze dist file sizes and print optimization suggestions."""
     if not os.path.exists("dist"):
         return None
 
@@ -166,7 +166,7 @@ def clean_unnecessary_files():
 
 def run_command(cmd: list[str], error_prefix: str) -> bool:
     """Run a command and print stdout/stderr when it fails."""
-    result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     if result.returncode == 0:
         return True
 
@@ -234,7 +234,7 @@ def prepare_macos_icon_icns() -> str | None:
                 "-o",
                 str(output_path),
             ],
-            "Warning: failed to render macOS icon PNG. Using PyInstaller default macOS icon:",
+            "Warning: failed to render macOS icon PNG. Using default macOS icon:",
         ):
             return None
 
@@ -263,107 +263,6 @@ def prepare_windows_icon_ico() -> str | None:
     return None
 
 
-def create_spec_file():
-    """Create optimized PyInstaller spec file for minimal size."""
-    spec_content = """# -*- mode: python ; coding: utf-8 -*-
-
-import platform
-
-block_cipher = None
-app_icon = 'assets/icon.ico' if platform.system() == 'Windows' else 'assets/icon.icns'
-
-# Exclude large unnecessary modules to reduce size (基于import分析结果)
-EXCLUDED_MODULES = [
-    # 标准库模块 (基于实际分析结果)
-    'uuid', 'codecs', 'email', 'socket', 'itertools', 'ftplib', 'secrets', 'html', 'math', 'hashlib', 'trace', 'locale', 'keyword', 'pickletools', 'atexit', 'tempfile', 'rlcompleter', 'inspect', 'xml', 'csv', 'abc', 'dis', 'gettext', 'pdb', 'enum', 'contextvars', 'functools', 'timeit', 'statistics', 'hmac', 'gc', 'dbm', 'weakref', 'struct', 'calendar', 'symbol', 'signal', 'pickle', 'mailbox', 'ctypes', 'code', 'multiprocessing', 'faulthandler', 'shelve', 'asyncio', 'os', 'dataclasses', 'stringprep', 'copy', 'sqlite3', 'threading', 'token', 'tokenize', 'pprint', 'cmath', 'profile', 'fractions', 'typing', 'subprocess', 'py_compile', 'gzip', 'pyclbr', 'lzma', 'random', 'shutil', 'bz2', 'array', 'xmlrpc', 'http', 'datetime', 'mmap', 'pstats', 'reprlib', 'codeop', 'readline', 'graphlib', 'wsgiref', 'decimal', '__future__', 'tracemalloc', 'json', 'concurrent', 'encodings', 'smtplib', 'collections', 'urllib', 'tarfile', 'warnings', 'cProfile', 'symtable', 'linecache', 'compileall', 'numbers', 'filecmp', 'zipfile', 'ssl', 'contextlib', 'types', 'unicodedata', 'traceback',
-    # 其他大型模块
-    'tkinter', 'idlelib', 'turtle', 'pygame', 'PIL', 'pillow',
-    # 开发工具
-    'pdb', 'profile', 'cProfile', 'trace', 'traceback', 'doctest',
-    # 测试框架
-    'pytest', 'unittest', 'test', 'testing',
-    # Qt未使用的模块
-    'PySide6.QtDBus', 'PySide6.QtNetwork', 'PySide6.QtSvg',
-    'PySide6.QtWebEngineCore', 'PySide6.QtWebEngineWidgets',
-    'PySide6.QtMultimedia', 'PySide6.QtOpenGL', 'PySide6.QtSql',
-    'PySide6.QtTest', 'PySide6.QtXml',
-]
-
-# PySide6 minimal imports - 基于实际分析结果
-PYSIDE6_MODULES = [
-    'PySide6.QtCore',
-    'PySide6.QtGui',
-    'PySide6.QtWidgets',
-]
-
-a = Analysis(
-    ['main.py'],
-    pathex=[],
-    binaries=[],
-    datas=[('assets/icon.svg', 'assets')],
-    hiddenimports=PYSIDE6_MODULES + ['rapidfuzz'],
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    excludes=EXCLUDED_MODULES,
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
-    noarchive=False,
-    optimize=2,  # Enable Python bytecode optimization
-)
-
-pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher, optimize=2)
-
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    [],
-    name='cotcher',
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=True,  # Enable binary stripping
-    upx=True,
-    upx_exclude=['vcruntime140.dll'],  # Exclude problematic DLLs from UPX
-    runtime_tmpdir=None,
-    console=False,
-    disable_windowed_traceback=True,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-    icon=app_icon,
-)
-
-# Create macOS .app package
-if platform.system() == 'Darwin':
-    app = BUNDLE(
-        exe,
-        name='cotcher.app',
-        icon='assets/icon.icns',
-        bundle_identifier='com.cotcher.app',
-        info_plist={
-            'CFBundleName': 'Cotcher',
-            'CFBundleDisplayName': 'Cotcher',
-            'CFBundleShortVersionString': '1.0.0',
-            'CFBundleVersion': '1.0.0',
-            'CFBundleIdentifier': 'com.cotcher.app',
-            'NSHighResolutionCapable': 'True',
-            'LSUIElement': 'False',  # Show in dock
-            'CotcherAuthorSignature': 'Yáng Xīnbīn',
-            'NSHumanReadableCopyright': '© Yáng Xīnbīn',
-        },
-    )
-"""
-
-    with open("cotcher.spec", "w", encoding="utf-8") as f:
-        f.write(spec_content)
-    print("Created: cotcher.spec")
-
-
 def embed_author_signature_in_artifacts():
     """Embed author signature into compiled artifacts metadata."""
     app_plist_path = Path("dist/cotcher.app/Contents/Info.plist")
@@ -381,7 +280,7 @@ def embed_author_signature_in_artifacts():
             plistlib.dump(plist_data, plist_file, sort_keys=False)
 
         print(f"Embedded author signature into: {app_plist_path}")
-    except Exception as error:
+    except Exception as error:  # noqa: BLE001 - 签名注入失败只应告警，不应中断构建
         print(f"Warning: failed to embed author signature: {error!s}")
 
 
@@ -398,7 +297,8 @@ def sign_windows_executable() -> bool:
 
     if not _is_windows_sign_enabled():
         print(
-            f"Skipping Windows code signing (set {WINDOWS_SIGN_ENABLED_ENV}=1 to enable)."
+            "Skipping Windows code signing "
+            f"(set {WINDOWS_SIGN_ENABLED_ENV}=1 to enable)."
         )
         return True
 
@@ -438,7 +338,7 @@ def sign_windows_executable() -> bool:
 
     print(f"Signing Windows executable: {exe_path}")
     try:
-        result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
     except OSError as error:
         print(f"Windows signing failed: {error!s}")
         return False
@@ -496,7 +396,7 @@ def build_executable():
     else:
         cmd = base_cmd
 
-    result = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603
+    result = subprocess.run(cmd, capture_output=True, text=True, check=False)
 
     if result.returncode != 0:
         print("Build failed:")
@@ -527,6 +427,8 @@ def create_package():
         create_windows_package()
     elif system == "Darwin":
         create_macos_package()
+    elif system == "Linux":
+        create_linux_package()
     else:
         print(f"Unsupported platform: {system}")
 
@@ -561,7 +463,7 @@ def create_macos_package():
 
     # Use hdiutil to create DMG
     dmg_name = "cotcher-macos.dmg"
-    result = subprocess.run(  # noqa: S603
+    result = subprocess.run(
         [
             "/usr/bin/hdiutil",
             "create",
@@ -576,6 +478,7 @@ def create_macos_package():
         ],
         capture_output=True,
         text=True,
+        check=False,
     )
 
     if result.returncode == 0:
@@ -583,6 +486,19 @@ def create_macos_package():
     else:
         print("DMG creation failed:")
         print(result.stderr)
+
+
+def create_linux_package():
+    """Create Linux tar.gz package."""
+    print("Creating Linux tar.gz package...")
+
+    exe_file = Path("dist/cotcher")
+    if not exe_file.exists():
+        print("Error: dist/cotcher does not exist")
+        return
+
+    shutil.make_archive("cotcher-linux", "gztar", "dist")
+    print("Created: cotcher-linux.tar.gz")
 
 
 def main():
@@ -593,9 +509,6 @@ def main():
 
     # Clean old build files
     clean_build_files()
-
-    # Create spec file
-    create_spec_file()
 
     # Build executable file
     if build_executable():

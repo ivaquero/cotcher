@@ -1,73 +1,222 @@
 # Cotcher
 
-Cotcher（Copy-and-Matcher）是一个文本匹配自动化程序，用于匹配剪切板中的文本。
+Cotcher（Copy-and-Matcher）是一个剪切板驱动的文本匹配工具：监听系统剪切板，在指定的参考文本文件中检索与剪切板内容最相似的片段，并展示与高亮结果。
+
+界面基于 PySide6，模糊匹配基于 rapidfuzz，打包使用 PyInstaller。
+
+## 功能概览
+
+- 监听系统剪切板，把新复制的文本自动送入匹配，无需手动粘贴
+- 在参考文本内做两阶段检索（粗筛 + 精筛），返回最佳匹配片段
+- 实时显示相似度百分比与匹配耗时；超时或低于阈值时明确报告无匹配
+- 结果区以红色加粗高亮与输入文本相同的英文单词
+- 匹配结果自动回写剪切板，可选自动粘贴（注入 Ctrl/Cmd+V）
+- 相似度阈值、超时、分块大小、窗口宽度系数均可在界面上调整
+- 记忆上次打开参考文件的目录
 
 ## 工作流程
 
-1. 指定搜索文本文件，将其内容标记为文本A
-2. Ctrl/Cmd+C 触发监听系统剪切板，将剪切板内容标记为文本B
-3. 在文本A中搜索与文本B相似度最高的片段，标记为文本C
-   - 文本C的长度应为文本B长度的±10%
-   - 记录搜索匹配用时，单位秒，用时超过时间阈值，显示“无匹配文本”
-4. 比较相似度>相似度阈值
-   - 当相似度>=相似度阈值时
-     - 显示文本C，并以红色高亮文本C和文本B相同的单词
-     - 显示文本C和文本B的相似度（百分比）
-   - 当相似度<相似度阈值时， 显示无“无匹配文本”
+1. 选择参考文本文件，其全部内容即为文本A（参考文本）
+2. 在任意程序中复制文本，监听器把剪切板内容作为文本B
+3. 在文本A中检索与文本B最相似的片段，作为文本C
+4. 按相似度阈值判定：
+   - 相似度 ≥ 阈值：显示文本C，红色加粗高亮与文本B相同的英文单词，并显示相似度与耗时
+   - 相似度 < 阈值：结果区显示 `No sufficiently similar match found`
+5. 匹配成功时把文本C写入剪切板；若已启用 Auto paste，再向当前活动窗口注入粘贴快捷键
 
-## 代码要求
+检索超时（耗时超过时间阈值）或找不到任何候选起点时，统一返回“无匹配文本”。
 
-- 使用 uv 管理工程
-- 只允许使用如下第三方包
-  - pyside6-essentials
-  - rapidfuzz
-- GUI
-  - 能选择搜索的目标文本路径（文本A路径）
-    - 默认值为 app 所在目录
-    - 记忆上一次目录
-  - 能调整相似度阈值，默认值为80%
-  - 能调整搜索匹配用时间阈值，默认值为5秒
-  - 显示搜索匹配用时，单位秒
-  - 实时显示系统剪切板文本
-- 打包发布
-  - 使用 PyInstaller 打包
-  - Windows：生成.zip
-  - MacOS：生成.dmg
-  - Linux：生成.tar.gz 包
+## 匹配算法
 
-## 安装和运行
+### 检索参数
 
-### 环境设置
+以下取值由文本B长度与界面参数推导得出。
 
-```bash
-# 使用 uv 创建虚拟环境
-uv venv
+| 参数           | 代码                                | 取值                                  |
+| -------------- | ----------------------------------- | ------------------------------------- |
+| 窗口长度基准比 | `base_min_ratio` / `base_max_ratio` | 0.90 ~ 1.35 × len(B)                  |
+| 窗口宽度系数   | `candidate_window_width_scale`      | Win% / 100（界面 0.5 ~ 2.0）          |
+| 上下文扩展长度 | `extra_length`                      | max(4, 8% × len(B))，窗口前后各扩一次 |
+| 粗筛步长       | `coarse_stride`                     | max(1, core_mid // 6)                 |
+| 精筛半径       | `refine_radius`                     | max(2, coarse_stride × 3)             |
 
-# 激活虚拟环境
-source .venv/bin/activate  # Linux/Mac
-# 或者在 Windows 上:
-# .venv\Scripts\activate
+窗口长度区间的中心固定为 1.125，Win% 按比例缩放其半宽，下限钳制在 0.55。
 
-# 安装依赖
-uv pip install -e .
+### 两阶段检索
+
+1. 粗筛：以 core_mid 长度、按 `coarse_stride` 沿文本A滑窗，用 `fuzz.WRatio` 评分，保留得分最高的若干起点（上限 48）；同时强制纳入当前位置起点与文本A末端起点。
+2. 精筛：对每个粗筛起点在 `±refine_radius` 内以半步长细化，逐个评估候选长度集合（长度跨度 ≤ 14 时全枚举，否则按 `length_step` 取样）。
+3. 相似度达到 1.0 时立即返回。
+
+### 相似度评分
+
+精筛阶段对单个窗口评分时，先用 `fuzz.WRatio` 做快速判别：若低于 `max(最佳得分 × 100 − 10, 阈值 × 100 − 20, 30)`，直接返回该 WRatio 值，跳过后续计算；否则返回加权组合：
+
+```text
+ratio × 0.50 + WRatio × 0.35 + partial_ratio × 0.15
 ```
 
-### 运行程序
+### 分块匹配
 
-```bash
-python main.py
+文本B长于 Chunk 时按块切分（界面默认 200 字符），逐块匹配后合并：
+
+- 块间从上一次命中位置继续，并向前回退 `max(4, 块长 / 8)` 字符，避免跨句跳过
+- 剩余时间不足时整体判定无匹配
+- 合并时在「各块结果直接拼接」与「连续区间（最小起点 → 最大终点，经边界恢复）」之间择优；最终相似度取「各块相似度均值」与「合并结果相似度」的较大者
+
+合并阶段的整体评分采用另一组权重：`ratio × 0.55 + WRatio × 0.35 + partial_ratio × 0.10`，比精筛阶段更弱化 partial 匹配的偏置。
+
+### 边界恢复
+
+以 `fuzz.partial_ratio_alignment` 的对齐结果作锚点，去除窗口噪音并补回头尾缺失字符，再做两步收尾：
+
+- 词边界吸附：ASCII 单词与缩写（`it's`、`don't`）不被切断
+- 句尾标点补齐：最多向后吃 8 个 `.,!?;:)]}"`
+
+若恢复后的 ratio 与 WRatio 同时比原窗口低 1 分以上，放弃恢复、保留原窗口。
+
+### 位置推进
+
+命中后搜索位置推进到最佳窗口的结束位置，下一次匹配默认从该位置继续，形成顺序推进的匹配序列。
+
+## 界面说明
+
+窗口初始 500 × 750（最小 380 × 550），启动时停靠屏幕右侧、垂直居中，使用 Fusion 样式，窗口图标取 `assets/icon.svg`。
+
+### 参考文件
+
+- 标签显示已选文件名；未选择时为 `Reference Text: No file selected`
+- 文件对话框默认目录为上次使用目录，无记录时用程序所在目录，过滤 `*.txt` 与 `*.md`
+- 目录写入 QSettings（组织 `Cotcher`，应用 `TextMatcher`，键 `last_directory`）
+
+### 参数行
+
+| 控件          | 范围                      | 默认   | 作用             |
+| ------------- | ------------------------- | ------ | ---------------- |
+| Similarity    | 1 ~ 100 %                 | 80 %   | 相似度阈值       |
+| Timeout       | 1 ~ 60 秒                 | 20 秒  | 匹配时间上限     |
+| Chunk         | 50 ~ 2000 字符（步长 50） | 200    | 文本B分块大小    |
+| Win%          | 50 ~ 200 %（步长 10）     | 100 %  | 候选窗口宽度系数 |
+| Always on top | 勾选状态                  | 已勾选 | 窗口置顶         |
+| Auto paste    | 勾选状态                  | 未勾选 | 匹配后自动粘贴   |
+
+参数行采用流式布局，窗口变窄时自动换行。
+
+### 输入与结果
+
+纵向可拖拽分割：
+
+- 上半：Input Text 可编辑区（右上角实时显示字符数 `Length: N`）与 Match Now 按钮
+- 下半：Match Result 只读区与 Copy Result 按钮
+
+### 状态栏
+
+左侧为状态文本，覆盖等待输入、文件加载成功/失败、匹配成功（含自动复制与自动粘贴的三种结果）、无匹配、复制到剪切板等状态；匹配结束后追加窗口诊断信息：
+
+```text
+Window length before expansion: X~Y, after expansion: A~B, chunks: N, coarse candidates: C, refined windows: R
 ```
 
-## Windows 数字签名（signtool）
+右侧为监听状态指示：
 
-构建脚本支持在 Windows 下用 `signtool` 对 `dist/cotcher.exe` 做 Authenticode 签名。
+- `● Auto-monitoring clipboard`（绿色）— 轮询进行中
+- `● Clipboard monitor stopped`（灰色）— 已停止
 
-1. 启用签名开关：`COTCHER_WINDOWS_SIGN=1`
-2. 指定证书（两种方式任选其一）
-   - 证书文件：`WINDOWS_SIGN_CERT_FILE`（可选密码：`WINDOWS_SIGN_CERT_PASSWORD`）
-   - 证书指纹：`WINDOWS_SIGN_CERT_SHA1`
-3. 可选：`WINDOWS_SIGNTOOL_PATH`（默认使用 `signtool`）
-4. 可选：`WINDOWS_SIGN_TIMESTAMP_URL`（默认 `http://timestamp.digicert.com`）
+## 剪切板监听与自复制抑制
+
+- 监听在主线程用 QTimer 轮询，默认间隔 500 ms（下限 50 ms）；内容变化即填入输入区并触发 500 ms 防抖匹配
+- 空文本不触发匹配
+- 程序自身写入剪切板（自动复制结果）时登记抑制项：抑制窗口 `max(1.0, 间隔 / 1000 + 0.2)` 秒，且只消费一次，仅吞掉紧随其后的同内容检测，避免结果被当成下一次文本B
+- 停止监听或关闭窗口时清除抑制状态
+
+## 自动粘贴
+
+结果写入剪切板后，若 Auto paste 已勾选，则向当前活动窗口注入粘贴快捷键：
+
+| 平台    | 实现                                             |
+| ------- | ------------------------------------------------ |
+| Windows | `ctypes` 直接注入 `keybd_event` 的 Ctrl+V        |
+| macOS   | `osascript` 让 System Events 发送 Cmd+V          |
+| Linux   | 不支持，状态栏提示 auto-paste failed/unsupported |
+
+## 安装与运行
+
+### 环境要求
+
+- Python ≥ 3.12
+- 运行依赖：`pyside6-essentials ≥ 6.11.0`、`rapidfuzz ≥ 3.11.0`
+- 打包依赖：`pyinstaller ≥ 6.19.0`
+- 开发依赖：`ruff ≥ 0.8.0`（`dev` extra）
+
+工程用 uv 管理，依赖声明见 `pyproject.toml`，锁定版本见 `uv.lock`。
+
+### 安装
+
+```bash
+uv sync --all-extras
+```
+
+### 运行
+
+```bash
+uv run python main.py
+```
+
+激活 `.venv` 后也可直接 `python main.py`。
+
+## 打包
+
+```bash
+uv run python build.py
+```
+
+流程为：清理 `build/` `dist/` `__pycache__/` → PyInstaller 打包 → 注入作者签名 → 可选 Windows 代码签名 → 清理 `dist/` 冗余文件 → 输出体积分析 → 生成平台安装包。任一步骤失败即以非零码退出。
+
+### 产物
+
+| 平台    | 产物                                                      |
+| ------- | --------------------------------------------------------- |
+| Windows | `cotcher-windows.zip`（内含 `dist/cotcher.exe`）          |
+| macOS   | `cotcher-macos.dmg`（UDZO 格式，内含 `dist/cotcher.app`） |
+| Linux   | `cotcher-linux.tar.gz`（内含 `dist/cotcher`）             |
+
+### PyInstaller 参数
+
+```bash
+python -m PyInstaller main.py \
+    --name=cotcher --windowed --onefile --clean --noconfirm \
+    --strip --optimize=2 --noupx \
+    --add-data=assets/icon.svg:assets
+```
+
+`--add-data` 的分隔符在 Windows 为 `;`，其他平台为 `:`。macOS 额外附加 `--osx-bundle-identifier=com.cotcher.app`，并在可用时附加 `--icon=<生成的 .icns>`；Windows 在 `assets/icon.ico` 存在时附加 `--icon`。
+
+### 图标
+
+| 平台    | 来源                                                                   | 回退                                         |
+| ------- | ---------------------------------------------------------------------- | -------------------------------------------- |
+| Windows | `assets/icon.ico`                                                      | 缺失则不传 `--icon`，用 PyInstaller 默认图标 |
+| macOS   | 由 `assets/icon.svg` 生成 `assets/icon.icns`；`.icns` 已存在时直接使用 | 缺 SVG、缺工具或转换失败则不传 `--icon`      |
+
+macOS 图标生成依赖系统工具 `rsvg-convert` 与 `iconutil`。
+
+### 作者签名
+
+构建后向 `dist/cotcher.app/Contents/Info.plist` 写入 `CotcherAuthorSignature` 与 `NSHumanReadableCopyright`，取值来自 `build.py` 的 `AUTHOR_SIGNATURE`。该步骤失败只告警，不中断构建。
+
+### Windows 代码签名
+
+默认关闭，需显式启用。签名对象为 `dist/cotcher.exe`，使用 SHA256 文件摘要并带时间戳。
+
+| 环境变量                     | 说明                                                    |
+| ---------------------------- | ------------------------------------------------------- |
+| `COTCHER_WINDOWS_SIGN`       | 置 `1`/`true`/`yes`/`on` 启用签名                       |
+| `WINDOWS_SIGN_CERT_FILE`     | 证书文件（.pfx），可选配套 `WINDOWS_SIGN_CERT_PASSWORD` |
+| `WINDOWS_SIGN_CERT_SHA1`     | 改用证书指纹，与证书文件二选一                          |
+| `WINDOWS_SIGNTOOL_PATH`      | `signtool` 路径，默认取 PATH 中的 `signtool`            |
+| `WINDOWS_SIGN_TIMESTAMP_URL` | 时间戳服务，默认 `http://timestamp.digicert.com`        |
+
+已启用但未提供证书、或 `signtool` 返回非零时，构建失败并输出错误信息。
 
 PowerShell 示例：
 
@@ -78,19 +227,38 @@ $env:WINDOWS_SIGN_CERT_PASSWORD = "your-password"
 python .\build.py
 ```
 
-签名失败时，构建会直接失败并输出 `signtool` 错误信息。
+## 持续集成
 
-## macOS 应用图标（.app）
+| 工作流        | 触发条件                                               | 内容                                                                                            |
+| ------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| `ci.yml`      | 推送到 `main`/`develop`（`v*` 标签除外）、PR 到 `main` | 在 windows-latest 与 macos-latest 矩阵上执行 `uv sync --all-extras` 与 `uv run python build.py` |
+| `release.yml` | 推送 `v*` 标签或手动触发                               | 创建 Release，分别在 Windows 与 macOS 构建并上传 `cotcher-windows.zip` 与 `cotcher-macos.dmg`   |
 
-`build.py` 会在 macOS 下自动将 `assets/icon.svg` 转换为 `assets/icon.icns`，并通过 PyInstaller 的 `--icon` 参数注入到 `.app`。
+两个工作流均固定 Python 3.12。
 
-依赖系统工具：`rsvg-convert`、`iconutil`。
+## 项目结构
 
-如果图标缺失、图标工具缺失或转换失败，则不传 `--icon`，回退到 PyInstaller 默认 macOS 图标。
+```text
+cotcher/
+├── main.py                        # 应用源码：FlowLayout / TextMatcher / ClipboardMonitor / MainWindow
+├── build.py                       # PyInstaller 打包脚本
+├── pyproject.toml                 # 项目元数据、依赖与 ruff 配置
+├── uv.lock                        # uv 锁定文件
+├── assets/
+│   ├── icon.svg                   # 源图标（窗口图标，兼 macOS .icns 生成源）
+│   ├── icon.icns                  # macOS 图标
+│   └── icon.ico                   # Windows 图标
+├── .github/workflows/
+│   ├── ci.yml
+│   └── release.yml
+├── README.md
+└── LICENSE
+```
 
-## Windows 可执行文件图标（.exe）
+## 代码风格
 
-`build.py` 在 Windows 下会为 `cotcher.exe` 注入 `assets/icon.ico`。
+ruff 配置集中在 `pyproject.toml`：`target-version = py312`、`line-length = 88`、LF 行尾；`extend-select` 含 DTZ、E、F、I、ISC、NPY、PERF、RUF、S、SIM、TID、UP、W，pydocstyle 采用 numpy 约定。
 
-- 若 `assets/icon.ico` 已存在，将直接用于 `--icon`。
-- 若缺失，则不传 `--icon`，回退到 PyInstaller 默认 Windows 图标。
+## 许可证
+
+GNU General Public License v3.0，全文见 `LICENSE`。

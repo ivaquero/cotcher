@@ -2,6 +2,7 @@
 Thumbs.db
 
 .vscode/
+.workbuddy/
 __pycache__/
 .python-version
 .ruff_cache

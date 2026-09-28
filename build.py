@@ -131,10 +131,6 @@ def clean_unnecessary_files():
         "*doc*",
         "*example*",
         "*test*",
-        "demo*",
-        "doc*",
-        "example*",
-        "test*",
     ]
 
     removed_count = 0

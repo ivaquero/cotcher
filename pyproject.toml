@@ -3,7 +3,7 @@ name = "cotcher"
 version = "0.1.0"
 description = "文本匹配自动化程序"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.14"
 dependencies = [
   "pyinstaller>=6.22.3",
   "pyside6-essentials>=6.11.2",

@@ -192,17 +192,16 @@ Window length before expansion: X~Y, after expansion: A~B, chunks: N, coarse can
 
 ### 环境要求
 
-- Python ≥ 3.12
-- 运行依赖：`pyside6-essentials ≥ 6.11.0`、`rapidfuzz ≥ 3.11.0`
-- 打包依赖：`pyinstaller ≥ 6.19.0`
-- 开发依赖：`ruff ≥ 0.8.0`（`dev` extra）
+- Python ≥ 3.14
+- 运行依赖：`pyside6-essentials`、`rapidfuzz`
+- 打包依赖：`pyinstaller`
 
 工程用 uv 管理，依赖声明见 `pyproject.toml`，锁定版本见 `uv.lock`。
 
 ### 安装
 
 ```bash
-uv sync --all-extras
+uv sync
 ```
 
 ### 运行
@@ -278,12 +277,12 @@ python .\build.py
 
 ## 持续集成
 
-| 工作流        | 触发条件                                               | 内容                                                                                            |
-| ------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `ci.yml`      | 推送到 `main`/`develop`（`v*` 标签除外）、PR 到 `main` | 在 windows-latest 与 macos-latest 矩阵上执行 `uv sync --all-extras` 与 `uv run python build.py` |
-| `release.yml` | 推送 `v*` 标签或手动触发                               | 创建 Release，分别在 Windows 与 macOS 构建并上传 `cotcher-windows.zip` 与 `cotcher-macos.dmg`   |
+| 工作流        | 触发条件                                               | 内容                                                                                          |
+| ------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `ci.yml`      | 推送到 `main`/`develop`（`v*` 标签除外）、PR 到 `main` | 在 windows-latest 与 macos-latest 矩阵上执行 `uv sync` 与 `uv run python build.py`            |
+| `release.yml` | 推送 `v*` 标签或手动触发                               | 创建 Release，分别在 Windows 与 macOS 构建并上传 `cotcher-windows.zip` 与 `cotcher-macos.dmg` |
 
-两个工作流均固定 Python 3.12。
+两个工作流均固定 Python 3.14。
 
 ## 项目结构
 
@@ -303,10 +302,6 @@ cotcher/
 ├── README.md
 └── LICENSE
 ```
-
-## 代码风格
-
-ruff 配置集中在 `pyproject.toml`：`target-version = py312`、`line-length = 88`、LF 行尾；`extend-select` 含 DTZ、E、F、I、ISC、NPY、PERF、RUF、S、SIM、TID、UP、W，pydocstyle 采用 numpy 约定。
 
 ## 许可证
 

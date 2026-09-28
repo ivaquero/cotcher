@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Cotcher main program - the window, the thread-pool bridge, and the entry point.
 
-The code sits in four layers that no longer share a file:
+The code sits in five layers that no longer share a file:
 
-``matcher``   the matching algorithm, free of Qt
-``clipboard`` the clipboard polling state machine
-``paste``     paste-key injection, one branch per platform
-``layout``    the wrapping parameter-row layout
+``matcher``    the matching algorithm, free of Qt
+``controller`` the policy between a finished match and the window, free of Qt
+``clipboard``  the clipboard polling state machine
+``paste``      paste-key injection, one branch per platform
+``layout``     the wrapping parameter-row layout
 
 Their public names are re-exported below, so ``from main import TextMatcher``
 keeps working for callers written before the split.
@@ -55,6 +56,7 @@ from PySide6.QtWidgets import (
 
 from clipboard import ClipboardMonitor
 from config import LOGGER_NAME, configure_logging, load_app_config
+from controller import MatchController
 from layout import FlowLayout
 from matcher import (
     MatchOutcome,
@@ -194,6 +196,11 @@ class MainWindow(QMainWindow):
         self.match_in_flight = False
         self.pending_text_b: str | None = None
         self.shutting_down = False
+
+        # Policy lives in the controller: which of the status lines to show, when
+        # to highlight, when to copy and when to paste. It holds no state, so the
+        # two actions it needs are handed over per run.
+        self.match_controller = MatchController()
 
         self.init_ui()
         self.apply_always_on_top(self.always_on_top_enabled)
@@ -611,65 +618,22 @@ class MainWindow(QMainWindow):
         self.apply_match_outcome(outcome)
 
     def apply_match_outcome(self, outcome: MatchOutcome) -> None:
-        """Show a match result and drive auto-copy / auto-paste on the GUI thread."""
+        """Render what the controller decided; the controller drove the effects."""
         try:
-            best_match = outcome.match
-            similarity = outcome.similarity
-            search_time = outcome.elapsed
-
-            if similarity >= self.similarity_threshold:
-                # Show the result
-                self.result_text_edit.setPlainText(best_match)
-                self.status_label.setText(
-                    "Status: Match successful! "
-                    f"Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
-                )
-
-                # Highlight the shared parts
-                self.highlight_common_parts(outcome.text_b, best_match)
-
-                # Auto-copy when text C is non-empty (suppress the echo as next text B)
-                if best_match:
-                    self.copy_text_c_to_clipboard(best_match)
-                    if self.auto_paste_enabled:
-                        pasted = auto_paste()
-                        if pasted:
-                            self.status_label.setText(
-                                "Status: Match successful! Auto-copied and "
-                                f"auto-pasted. Similarity: {similarity:.3f}, "
-                                f"Time: {search_time:.3f}s"
-                            )
-                        else:
-                            self.status_label.setText(
-                                "Status: Match successful! Auto-copied; "
-                                "auto-paste failed/unsupported. "
-                                f"Similarity: {similarity:.3f}, "
-                                f"Time: {search_time:.3f}s"
-                            )
-                    else:
-                        self.status_label.setText(
-                            "Status: Match successful! Auto-copied to clipboard. "
-                            f"Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
-                        )
-
-            else:
-                self.result_text_edit.setPlainText(
-                    "No sufficiently similar match found"
-                )
-                self.status_label.setText(
-                    "Status: No match found. "
-                    f"Best similarity: {similarity:.3f}, "
-                    f"Time: {search_time:.3f}s"
-                )
-
-            if outcome.window_report:
-                self.status_label.setText(
-                    f"{self.status_label.text()} | {outcome.window_report}"
-                )
-
-        except Exception as e:  # GUI boundary guard keeps the UI alive
+            presentation = self.match_controller.present(
+                outcome,
+                self.similarity_threshold,
+                self.auto_paste_enabled,
+                copy_text=self.copy_text_c_to_clipboard,
+                paste=auto_paste,
+            )
+            self.result_text_edit.setPlainText(presentation.result_text)
+            if presentation.matched:
+                self.highlight_common_parts(outcome.text_b, outcome.match)
+            self.status_label.setText(presentation.status_text)
+        except Exception as error:  # GUI boundary guard keeps the UI alive
             logger.exception("Failed to render the match result")
-            QMessageBox.critical(self, "错误", f"匹配过程中出现错误:\n{e!s}")
+            QMessageBox.critical(self, "错误", f"匹配过程中出现错误:\n{error!s}")
             self.status_label.setText("Status: Match failed")
 
     def highlight_common_parts(self, text_b: str, text_c: str) -> None:

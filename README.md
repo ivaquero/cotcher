@@ -344,7 +344,7 @@ python .\build.py
 
 ## 测试
 
-配置层、分块匹配与剪切板抑制状态机各有一份回归测试，放在 `tests/`，用标准库 `unittest`，不引入额外依赖：
+配置层、匹配算法、剪切板抑制状态机与打包脚本各有一份回归测试，放在 `tests/`，用标准库 `unittest`，不引入额外依赖：
 
 ```bash
 uv run python -m unittest discover -s tests -t .
@@ -358,13 +358,31 @@ python -m unittest tests.test_config
 
 `tests/test_clipboard.py` 覆盖自复制抑制状态机（单次消费、超时清空、内容不匹配时保持待命）与轮询间隔下限；`ClipboardMonitor` 无需 `QApplication` 即可构造，因此这一份同样不依赖 Qt 事件循环。
 
-`tests/test_matcher.py` 覆盖分块匹配的位置推进与重复内容场景，需要项目依赖。其中一项标记为 `expectedFailure`，记录了一个尚未修复的边界情形：文本A由同一条语句均匀重复时，满分窗口可能先落在尾部，把后续块挤出搜索空间。
+`tests/test_matcher.py` 覆盖分块匹配的位置推进与重复内容场景。它 import 的是算法层 `matcher`，而 `matcher.py` 不依赖 PySide6，所以这一份除了 rapidfuzz 之外不需要任何 GUI 依赖：
+
+```bash
+python -m unittest tests.test_matcher
+```
+
+其中一项标记为 `expectedFailure`，记录了一个尚未修复的边界情形：文本A由同一条语句均匀重复时，满分窗口可能先落在尾部，把后续块挤出搜索空间。
+
+`tests/test_build.py` 覆盖打包脚本的两个 `dist/` 助手（体积统计与冗余文件清理）：它们接受 `dist_dir` 参数以便指向临时目录，清理默认只报告不删除。
 
 ## 项目结构
 
+源码分四层，依赖单向：`main` 依赖四个职责模块与 `config` / `paths`；`clipboard` 与 `paste` 只从 `config` 取日志记录器名；`matcher` 与 `layout` 不 import 本项目的任何模块。
+
+被拆出去的公开名仍由 `main` 重新导出（见其 `__all__`），`from main import TextMatcher` 一直可用。
+
+四个模块一律留在仓库根，不进子包：`resolve_asset_path` 以 `paths.py` 所在目录为基准（打包时替换为 `sys._MEIPASS`），把 `paths.py` 搬进子包会让**源码运行**解析不到 `config.toml` 与 `assets/icon.svg`，而打包版照常工作——这种只在源码运行下暴露的故障极难察觉，因此以「所有模块同处仓库根」为硬约束。
+
 ```text
 cotcher/
-├── main.py                        # 应用源码：FlowLayout / TextMatcher / ClipboardMonitor / MainWindow
+├── main.py                        # 窗口、线程池桥接与入口：MainWindow / MatchSignals / MatchTask / main()
+├── matcher.py                     # 匹配算法层，不依赖 Qt：TextMatcher / run_match / MatchOutcome
+├── clipboard.py                   # 剪切板轮询与自复制抑制：ClipboardMonitor
+├── paste.py                       # 粘贴键注入，按平台分支：auto_paste()
+├── layout.py                      # 参数行的流式布局：FlowLayout
 ├── config.py                      # 配置层：内置默认值、config.toml 读取与钳制
 ├── paths.py                       # 资源路径解析，源码运行与 onefile 打包通用
 ├── config.toml                    # 启动默认值的外部来源，随包分发
@@ -373,7 +391,8 @@ cotcher/
 │   ├── __init__.py                # 包标记，unittest 发现据此递归进 tests/
 │   ├── test_config.py             # 配置层回归测试，只依赖标准库
 │   ├── test_clipboard.py          # 自复制抑制状态机回归测试，无需 QApplication
-│   └── test_matcher.py            # 分块匹配回归测试
+│   ├── test_matcher.py            # 分块匹配回归测试，只需算法层，无 Qt 依赖
+│   └── test_build.py              # 打包脚本 dist/ 助手回归测试
 ├── pyproject.toml                 # 项目元数据、依赖与 ruff 配置
 ├── uv.lock                        # uv 锁定文件
 ├── assets/

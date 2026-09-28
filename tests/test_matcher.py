@@ -10,7 +10,7 @@ PySide6 dependency, so this file runs without a Qt install.
 
 import unittest
 
-from matcher import TextMatcher, is_ascii_word_char, is_word_boundary
+from matcher import MatchResult, TextMatcher, is_ascii_word_char, is_word_boundary
 
 FILLER = (
     "The quick brown fox jumps over the lazy dog while the afternoon sun drifts "
@@ -46,11 +46,12 @@ class RepeatedParagraphTests(unittest.TestCase):
 
     def assert_matches_whole_text(self, text_a: str, text_b: str, chunk_size: int):
         matcher = make_matcher(text_a, chunk_size)
-        match, similarity, end_pos, _ = matcher.find_best_match(text_b)
-        self.assertEqual(similarity, 1.0)
-        self.assertEqual(match, text_b)
+        result = matcher.find_best_match(text_b)
+        self.assertTrue(result.found)
+        self.assertEqual(result.similarity, 1.0)
+        self.assertEqual(result.text, text_b)
         # the chunked path reports the end offset, not the start offset
-        self.assertEqual(end_pos, len(text_b) - 1)
+        self.assertEqual(result.end_index, len(text_b) - 1)
 
     def test_repeated_paragraphs_match_end_to_end(self):
         text_b = self.SENTENCE * 6
@@ -92,10 +93,10 @@ class ChunkWalkMatrixTests(unittest.TestCase):
             for chunk_size in self.CHUNK_SIZES:
                 with self.subTest(percent=percent, chunk_size=chunk_size):
                     matcher = make_matcher(document, chunk_size)
-                    match, similarity, position, _ = matcher.find_best_match(TARGET)
-                    self.assertGreaterEqual(similarity, THRESHOLD)
-                    self.assertIn(TARGET, match)
-                    self.assertGreater(position, -1)
+                    result = matcher.find_best_match(TARGET)
+                    self.assertGreaterEqual(result.similarity, THRESHOLD)
+                    self.assertIn(TARGET, result.text)
+                    self.assertTrue(result.found)
                     # chunk_count > 1 is the only observable proof that the walk
                     # actually chunked; it must never quietly fall back
                     self.assertIn(", chunks:", matcher.get_last_window_report())
@@ -106,9 +107,9 @@ class ChunkWalkMatrixTests(unittest.TestCase):
             with self.subTest(chunk_size=chunk_size):
                 document = build_document(50)
                 matcher = make_matcher(document, chunk_size)
-                match, similarity, _, _ = matcher.find_best_match(TARGET)
-                self.assertGreaterEqual(similarity, THRESHOLD)
-                self.assertIn(TARGET, match)
+                result = matcher.find_best_match(TARGET)
+                self.assertGreaterEqual(result.similarity, THRESHOLD)
+                self.assertIn(TARGET, result.text)
 
 
 class DuplicatedPassageTests(unittest.TestCase):
@@ -142,10 +143,10 @@ class DuplicatedPassageTests(unittest.TestCase):
         for chunk_size in (60, 100, 128, 150, 200):
             with self.subTest(chunk_size=chunk_size):
                 matcher = make_matcher(text_a, chunk_size)
-                match, similarity, end_pos, _ = matcher.find_best_match(self.PASSAGE)
-                self.assertGreaterEqual(similarity, THRESHOLD)
-                self.assertEqual(match, self.PASSAGE)
-                self.assertLessEqual(end_pos, first_end)
+                result = matcher.find_best_match(self.PASSAGE)
+                self.assertGreaterEqual(result.similarity, THRESHOLD)
+                self.assertEqual(result.text, self.PASSAGE)
+                self.assertLessEqual(result.end_index, first_end)
 
 
 class SearchPositionTests(unittest.TestCase):
@@ -207,10 +208,10 @@ class ChunkedWalkTailTests(unittest.TestCase):
     def assert_no_overshoot(self, text_a: str, text_b: str, chunk_size: int):
         true_end = text_a.find(text_b) + len(text_b) - 1
         matcher = make_matcher(text_a, chunk_size)
-        match, similarity, end_pos, _ = matcher.find_best_match(text_b)
-        self.assertGreaterEqual(similarity, THRESHOLD)
-        self.assertIn(text_b, match)
-        self.assertLessEqual(end_pos, true_end)
+        result = matcher.find_best_match(text_b)
+        self.assertGreaterEqual(result.similarity, THRESHOLD)
+        self.assertIn(text_b, result.text)
+        self.assertLessEqual(result.end_index, true_end)
         # still the chunked path, not a quiet fallback to single-block matching
         self.assertIn(", chunks:", matcher.get_last_window_report())
 
@@ -255,32 +256,60 @@ class WordTokenPredicateTests(unittest.TestCase):
         self.assertTrue(is_word_boundary("the", 0, 3))
 
 
-class NoMatchContractTests(unittest.TestCase):
-    """The no-match contract: a sentinel string with a zero similarity.
+class MatchResultShapeTests(unittest.TestCase):
+    """``found`` is derived from the offsets, so the two cannot disagree."""
 
-    The sentinel cannot be told apart from real content by text alone, so callers
-    have to key off ``similarity`` / ``end_pos``. R19 replaces this with an
-    explicit ``MatchResult``; until then this test pins what the contract is.
+    def test_a_miss_is_the_canonical_failure_shape(self):
+        miss = MatchResult.miss(1.5)
+        self.assertFalse(miss.found)
+        self.assertEqual((miss.text, miss.similarity, miss.end_index), ("", 0.0, -1))
+        self.assertEqual(miss.elapsed, 1.5)
+
+    def test_found_follows_the_end_index(self):
+        self.assertTrue(MatchResult("abc", 0.9, 2, 0.1).found)
+        self.assertTrue(MatchResult("a", 1.0, 0, 0.1).found)
+        self.assertFalse(MatchResult("", 0.0, -1, 0.1).found)
+
+
+class MatchResultContractTests(unittest.TestCase):
+    """A miss is reported by ``found``, not by a sentinel string.
+
+    The old contract answered with the literal "无匹配文本", which no caller
+    could tell apart from text A that genuinely contained it. These tests pin
+    the explicit flag, the empty text, and the run that used to expose the flaw.
     """
 
     SENTINEL = "无匹配文本"
     TEXT_A = "The harbour is quiet in winter and the ferry waits for nobody. " * 40
 
-    def test_a_chunked_run_without_a_match_returns_the_sentinel(self):
-        matcher = make_matcher(self.TEXT_A, 50)
+    def assert_miss(self, matcher: TextMatcher, text_b: str):
+        result = matcher.find_best_match(text_b)
+        self.assertFalse(result.found)
+        self.assertEqual(result.text, "")
+        self.assertEqual(result.similarity, 0.0)
+        self.assertEqual(result.end_index, -1)
+
+    def test_a_chunked_run_without_a_match_reports_a_miss(self):
         text_b = "1234567890" * 24  # disjoint from text A: every chunk scores zero
-        match, similarity, end_pos, _ = matcher.find_best_match(text_b)
-        self.assertEqual((match, similarity, end_pos), (self.SENTINEL, 0.0, -1))
+        self.assert_miss(make_matcher(self.TEXT_A, 50), text_b)
 
-    def test_a_single_block_run_without_a_match_returns_the_sentinel(self):
-        matcher = make_matcher(self.TEXT_A, 500)
-        match, similarity, end_pos, _ = matcher.find_best_match("1234567890")
-        self.assertEqual((match, similarity, end_pos), (self.SENTINEL, 0.0, -1))
+    def test_a_single_block_run_without_a_match_reports_a_miss(self):
+        self.assert_miss(make_matcher(self.TEXT_A, 500), "1234567890")
 
-    def test_empty_text_b_returns_the_sentinel(self):
-        matcher = make_matcher(self.TEXT_A, 500)
-        match, similarity, end_pos, _ = matcher.find_best_match("")
-        self.assertEqual((match, similarity, end_pos), (self.SENTINEL, 0.0, -1))
+    def test_empty_text_b_reports_a_miss(self):
+        self.assert_miss(make_matcher(self.TEXT_A, 500), "")
+
+    def test_empty_text_a_reports_a_miss(self):
+        self.assert_miss(make_matcher("", 100), "1234567890")
+
+    def test_text_a_holding_the_old_sentinel_is_a_match_not_a_miss(self):
+        filler = "The harbour is quiet in winter. "
+        matcher = make_matcher(filler * 10 + self.SENTINEL + filler * 10, 500)
+        result = matcher.find_best_match(self.SENTINEL)
+
+        self.assertTrue(result.found)
+        self.assertIn(self.SENTINEL, result.text)
+        self.assertGreater(result.end_index, -1)
 
 
 class ChunkInterruptionTests(unittest.TestCase):
@@ -291,16 +320,18 @@ class ChunkInterruptionTests(unittest.TestCase):
     def test_a_spent_budget_stops_the_chunked_walk_before_any_window(self):
         text_b = self.TEXT_A[:1200]  # longer than the chunk, so the walk starts
         matcher = TextMatcher(self.TEXT_A, THRESHOLD, 0.0, 100, 1.0)
-        match, similarity, end_pos, _ = matcher.find_best_match(text_b)
-        self.assertEqual((match, similarity, end_pos), ("无匹配文本", 0.0, -1))
+        result = matcher.find_best_match(text_b)
+        self.assertFalse(result.found)
+        self.assertEqual(result.text, "")
         # an empty report means no window was ever scored, which separates the
         # interruption from a finished search that simply found nothing
         self.assertEqual(matcher.get_last_window_report(), "")
 
     def test_a_spent_budget_stops_a_single_block_run_too(self):
         matcher = TextMatcher(self.TEXT_A, THRESHOLD, 0.0, 500, 1.0)
-        match, similarity, end_pos, _ = matcher.find_best_match("quiet in winter")
-        self.assertEqual((match, similarity, end_pos), ("无匹配文本", 0.0, -1))
+        result = matcher.find_best_match("quiet in winter")
+        self.assertFalse(result.found)
+        self.assertEqual(result.text, "")
 
 
 if __name__ == "__main__":

@@ -29,6 +29,22 @@ class WindowPlan:
     length_step: int
 
 
+class ChunkDebug(TypedDict):
+    """Window diagnostics of one chunk or one single-block run."""
+
+    text_b_length: int
+    core_min: int
+    core_mid: int
+    core_max: int
+    opened_min: int
+    opened_mid: int
+    opened_max: int
+    coarse_stride: int
+    coarse_candidates: int
+    candidate_lengths: int
+    evaluated_windows: int
+
+
 class WindowDebug(TypedDict):
     """Window diagnostics aggregated over a single search run."""
 
@@ -39,7 +55,33 @@ class WindowDebug(TypedDict):
     opened_max: int
     coarse_candidates: int
     evaluated_windows: int
-    chunk_debugs: list[dict[str, int]]
+    chunk_debugs: list[ChunkDebug]
+
+
+@dataclass(frozen=True)
+class MatchResult:
+    """One search result: what was found, how well, and where it ends.
+
+    ``found`` is derived instead of stored, so the flag and the offsets it is
+    read from can never disagree. It replaces the sentinel string a miss used to
+    be reported with: that text could not be told apart from a document that
+    genuinely contained it.
+    """
+
+    text: str
+    similarity: float
+    end_index: int
+    elapsed: float
+
+    @property
+    def found(self) -> bool:
+        """Whether anything was found; a miss carries ``end_index == -1``."""
+        return self.end_index >= 0
+
+    @classmethod
+    def miss(cls, elapsed: float) -> MatchResult:
+        """The one shape every failed search returns."""
+        return cls(text="", similarity=0.0, end_index=-1, elapsed=elapsed)
 
 
 def is_ascii_word_char(char: str) -> bool:
@@ -449,7 +491,7 @@ class TextMatcher:
         coarse_candidates: int,
         evaluated_windows: int,
         candidate_lengths: int,
-    ) -> dict[str, int]:
+    ) -> ChunkDebug:
         return {
             "text_b_length": text_b_length,
             "core_min": plan.core_min_length,
@@ -464,7 +506,7 @@ class TextMatcher:
             "evaluated_windows": evaluated_windows,
         }
 
-    def _store_last_debug(self, chunk_debugs: list[dict[str, int]]) -> None:
+    def _store_last_debug(self, chunk_debugs: list[ChunkDebug]) -> None:
         if not chunk_debugs:
             self.last_match_debug = None
             return
@@ -557,17 +599,22 @@ class TextMatcher:
         text_b: str,
         start_from_last_pos: bool = True,
         timeout_limit: float | None = None,
-    ) -> tuple[str, float, int, float, dict[str, int]]:
-        """Single-chunk matching: screen candidate start points, then refine locally."""
+    ) -> tuple[MatchResult, ChunkDebug | None]:
+        """Single-chunk matching: screen candidate start points, then refine locally.
+
+        The debug entry is ``None`` only when no window was scored at all - a
+        spent budget, or nothing to search - which is how a caller tells an
+        interrupted run apart from a completed one that found nothing.
+        """
         start_time = time.time()
         if timeout_limit is None:
             timeout_limit = self.time_threshold
 
         if timeout_limit <= 0:
-            return ("无匹配文本", 0.0, -1, 0.0, {})
+            return (MatchResult.miss(0.0), None)
 
         if not text_b or not self.text_a:
-            return ("无匹配文本", 0.0, -1, time.time() - start_time, {})
+            return (MatchResult.miss(time.time() - start_time), None)
 
         text_b_length = len(text_b)
         plan = self._build_window_plan(text_b_length)
@@ -604,7 +651,7 @@ class TextMatcher:
             candidate_lengths=len(candidate_lengths),
         )
         if timed_out or not coarse_starts or state.similarity == 0.0:
-            return ("无匹配文本", 0.0, -1, search_time, debug_info)
+            return (MatchResult.miss(search_time), debug_info)
 
         state.match, state.position = self._finalize_best(
             text_b,
@@ -615,7 +662,13 @@ class TextMatcher:
             state.opened_end,
             state.core_end,
         )
-        return (state.match, state.similarity, state.position, search_time, debug_info)
+        result = MatchResult(
+            text=state.match,
+            similarity=state.similarity,
+            end_index=state.position,
+            elapsed=search_time,
+        )
+        return (result, debug_info)
 
     def _refine_candidates(
         self,
@@ -699,25 +752,23 @@ class TextMatcher:
 
     def find_best_match(
         self, text_b: str, start_from_last_pos: bool = True
-    ) -> tuple[str, float, int, float]:
+    ) -> MatchResult:
         """Find the best match for text B inside text A."""
         start_time = time.time()
         self.last_match_debug = None
         if not text_b or not self.text_a:
-            return ("无匹配文本", 0.0, -1, time.time() - start_time)
+            return MatchResult.miss(time.time() - start_time)
 
         chunk_size = self.chunk_size
         if len(text_b) <= chunk_size:
-            match, similarity, position, search_time, debug_info = (
-                self._find_best_match_single(
-                    text_b,
-                    start_from_last_pos,
-                    self.time_threshold,
-                )
+            result, debug_info = self._find_best_match_single(
+                text_b,
+                start_from_last_pos,
+                self.time_threshold,
             )
-            if debug_info:
+            if debug_info is not None:
                 self._store_last_debug([debug_info])
-            return (match, similarity, position, search_time)
+            return result
 
         text_b_chunks = [
             text_b[i : i + chunk_size] for i in range(0, len(text_b), chunk_size)
@@ -725,7 +776,7 @@ class TextMatcher:
         matched_chunks: list[str] = []
         chunk_ranges: list[tuple[int, int]] = []
         chunk_similarities: list[float] = []
-        chunk_debugs: list[dict[str, int]] = []
+        chunk_debugs: list[ChunkDebug] = []
         last_chunk_end_pos = -1
 
         for chunk_index, chunk_text in enumerate(text_b_chunks):
@@ -733,7 +784,7 @@ class TextMatcher:
             remaining_time = self.time_threshold - elapsed
             if remaining_time <= 0:
                 self._store_last_debug(chunk_debugs)
-                return ("无匹配文本", 0.0, -1, elapsed)
+                return MatchResult.miss(elapsed)
 
             if chunk_index > 0:
                 # Back off slightly so a deep hit does not skip across sentences.
@@ -741,23 +792,22 @@ class TextMatcher:
                 self.last_search_end_pos = max(0, self.last_search_end_pos - backtrack)
 
             use_last_pos = start_from_last_pos if chunk_index == 0 else True
-            chunk_match, chunk_similarity, chunk_end_pos, _, debug_info = (
-                self._find_best_match_single(
-                    chunk_text,
-                    use_last_pos,
-                    remaining_time,
-                )
+            chunk_result, debug_info = self._find_best_match_single(
+                chunk_text,
+                use_last_pos,
+                remaining_time,
             )
-            if debug_info:
+            if debug_info is not None:
                 chunk_debugs.append(debug_info)
 
-            if chunk_end_pos < 0 or chunk_similarity <= 0.0:
+            if not chunk_result.found or chunk_result.similarity <= 0.0:
                 self._store_last_debug(chunk_debugs)
-                return ("无匹配文本", 0.0, -1, time.time() - start_time)
+                return MatchResult.miss(time.time() - start_time)
 
-            matched_chunks.append(chunk_match)
-            chunk_similarities.append(chunk_similarity)
-            chunk_start_pos = max(0, chunk_end_pos - len(chunk_match) + 1)
+            chunk_end_pos = chunk_result.end_index
+            matched_chunks.append(chunk_result.text)
+            chunk_similarities.append(chunk_result.similarity)
+            chunk_start_pos = max(0, chunk_end_pos - len(chunk_result.text) + 1)
             chunk_ranges.append((chunk_start_pos, chunk_end_pos + 1))
             last_chunk_end_pos = chunk_end_pos
 
@@ -773,11 +823,11 @@ class TextMatcher:
         final_end_pos = merged_end_pos if merged_end_pos >= 0 else last_chunk_end_pos
 
         self._store_last_debug(chunk_debugs)
-        return (
-            merged_match,
-            final_similarity,
-            final_end_pos,
-            time.time() - start_time,
+        return MatchResult(
+            text=merged_match,
+            similarity=final_similarity,
+            end_index=final_end_pos,
+            elapsed=time.time() - start_time,
         )
 
 
@@ -790,6 +840,7 @@ class MatchOutcome:
     similarity: float
     elapsed: float
     window_report: str
+    found: bool
 
 
 def run_match(
@@ -808,11 +859,12 @@ def run_match(
         chunk_size,
         window_width_scale,
     )
-    best_match, similarity, _, elapsed = matcher.find_best_match(text_b)
+    result = matcher.find_best_match(text_b)
     return MatchOutcome(
         text_b=text_b,
-        match=best_match.lstrip(" "),
-        similarity=similarity,
-        elapsed=elapsed,
+        match=result.text.lstrip(" "),
+        similarity=result.similarity,
+        elapsed=result.elapsed,
         window_report=matcher.get_last_window_report(),
+        found=result.found,
     )

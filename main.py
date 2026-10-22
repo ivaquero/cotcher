@@ -611,7 +611,7 @@ class MainWindow(QMainWindow):
             return
 
         if not isinstance(outcome, MatchOutcome):
-            QMessageBox.critical(self, "错误", f"匹配过程中出现错误:\n{outcome!s}")
+            QMessageBox.critical(self, "Error", f"Matching failed:\n{outcome!s}")
             self.status_label.setText("Status: Match failed")
             return
 
@@ -633,7 +633,7 @@ class MainWindow(QMainWindow):
             self.status_label.setText(presentation.status_text)
         except Exception as error:  # GUI boundary guard keeps the UI alive
             logger.exception("Failed to render the match result")
-            QMessageBox.critical(self, "错误", f"匹配过程中出现错误:\n{error!s}")
+            QMessageBox.critical(self, "Error", f"Matching failed:\n{error!s}")
             self.status_label.setText("Status: Match failed")
 
     def highlight_common_parts(self, text_b: str, text_c: str) -> None:

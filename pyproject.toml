@@ -1,7 +1,7 @@
 [project]
 name = "cotcher"
 version = "0.1.0"
-description = "文本匹配自动化程序"
+description = "Clipboard-driven text matching tool"
 readme = "README.md"
 requires-python = ">=3.14"
 dependencies = [

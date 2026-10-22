@@ -242,7 +242,7 @@ class WordTokenPredicateTests(unittest.TestCase):
                 self.assertTrue(is_ascii_word_char(char))
 
     def test_separators_non_ascii_and_apostrophes_are_not(self):
-        for char in (" ", ".", "-", "'", "é", "中"):
+        for char in (" ", ".", "-", "'", "é", "\u4e2d"):
             with self.subTest(char=char):
                 self.assertFalse(is_ascii_word_char(char))
 
@@ -274,12 +274,12 @@ class MatchResultShapeTests(unittest.TestCase):
 class MatchResultContractTests(unittest.TestCase):
     """A miss is reported by ``found``, not by a sentinel string.
 
-    The old contract answered with the literal "无匹配文本", which no caller
+    The old contract answered with the literal "no match text", which no caller
     could tell apart from text A that genuinely contained it. These tests pin
     the explicit flag, the empty text, and the run that used to expose the flaw.
     """
 
-    SENTINEL = "无匹配文本"
+    SENTINEL = "no match text"
     TEXT_A = "The harbour is quiet in winter and the ferry waits for nobody. " * 40
 
     def assert_miss(self, matcher: TextMatcher, text_b: str):

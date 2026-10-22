@@ -1,292 +1,292 @@
 # Cotcher
 
-Cotcher（Copy-and-Matcher）是一个剪切板驱动的文本匹配工具：监听系统剪切板，在指定的参考文本文件中检索与剪切板内容最相似的片段，并展示与高亮结果。
+Cotcher (Copy-and-Matcher) is a clipboard-driven text matching tool: it watches the system clipboard, searches a reference text file for the passage most similar to the clipboard content, and displays the result with the shared words highlighted.
 
-界面基于 PySide6，模糊匹配基于 rapidfuzz，打包使用 PyInstaller。
+The UI is built on PySide6, fuzzy matching uses rapidfuzz, and packaging uses PyInstaller.
 
-## 功能概览
+## Features
 
-- 监听系统剪切板，把新复制的文本自动送入匹配，无需手动粘贴
-- 在参考文本内做两阶段检索（粗筛 + 精筛），返回最佳匹配片段
-- 实时显示相似度百分比与匹配耗时；超时或低于阈值时明确报告无匹配
-- 结果区以红色加粗高亮与输入文本相同的英文单词
-- 匹配结果自动回写剪切板，可选自动粘贴（注入 Ctrl/Cmd+V）
-- 相似度阈值、超时、分块大小、窗口宽度系数均可在界面上调整
-- 记忆上次打开参考文件的目录
+- Watches the system clipboard and feeds every new copy into matching — no manual paste
+- Two-stage search over the reference text (coarse pass + refine pass) returning the best passage
+- Live similarity percentage and elapsed time; timeouts and below-threshold results report an explicit miss
+- Highlights, in bold red, the words of the result that also appear in the input text
+- Writes the match back to the clipboard, with optional auto-paste (injects Ctrl/Cmd+V)
+- Similarity threshold, timeout, chunk size, and window width scale are adjustable in the UI
+- Remembers the directory of the last opened reference file
 
-## 工作流程
+## Workflow
 
-1. 选择参考文本文件，其全部内容即为文本A（参考文本）
-2. 在任意程序中复制文本，监听器把剪切板内容作为文本B
-3. 在文本A中检索与文本B最相似的片段，作为文本C
-4. 按相似度阈值判定：
-   - 相似度 ≥ 阈值：显示文本C，红色加粗高亮与文本B相同的英文单词，并显示相似度与耗时
-   - 相似度 < 阈值：结果区显示 `No sufficiently similar match found`
-5. 匹配成功时把文本C写入剪切板；若已启用 Auto paste，再向当前活动窗口注入粘贴快捷键
+1. Pick a reference text file; its full content is text A (reference text)
+2. Copy text in any application; the monitor takes the clipboard content as text B
+3. Search text A for the passage most similar to text B; that passage is text C
+4. Judge against the similarity threshold:
+   - similarity >= threshold: show text C with shared English words in bold red, plus similarity and elapsed time
+   - similarity < threshold: the result pane shows `No sufficiently similar match found`
+5. On success, write text C to the clipboard; if Auto paste is enabled, also inject the paste shortcut into the active window
 
-检索超时（耗时超过时间阈值）、文本B为空、或找不到任何候选起点时，一律返回 `found == False` 的结果。有无命中由该标记决定，不再靠比较返回文本是否等于某个哨兵字符串——那条哨兵串与真实内容无法区分，空文本与超时也走同一个分支。
+A search timeout (elapsed time over the time threshold), an empty text B, and the absence of any candidate start position all return a result with `found == False`. That flag alone decides a hit — no longer a comparison against a sentinel string, which was indistinguishable from real content and which made empty text and timeouts share one branch.
 
-上述流程在程序内部的执行路径如下，按「监听触发」与「检索输出」两段分列两图。
+The in-process paths of this workflow follow, split into "watch and trigger" and "search and output".
 
-### 监听与触发
+### Watch and trigger
 
 ```mermaid
 flowchart TD
-    START(["启动 Cotcher"]) --> PICK["选择参考文本文件"]
-    PICK --> LOAD["文本A = 文件全文"]
-    LOAD --> POLL[/"轮询剪切板，间隔 500 ms"/]
-    POLL --> CHANGED{"内容有变化?"}
-    CHANGED -- 否 --> POLL
-    CHANGED -- 是 --> SELF{"变化来自程序自身的写入?"}
-    SELF -- 是 --> POLL
-    SELF -- 否 --> BLANK{"内容为纯空白?"}
-    BLANK -- 是 --> POLL
-    BLANK -- 否 --> FEED["填入 Input Text 并重置 500 ms 防抖"]
-    FEED --> FIRE{"防抖到期或点击 Match Now"}
-    FIRE --> TEXTB(["文本B = 输入区内容"])
+    START(["Start Cotcher"]) --> PICK["Pick reference text file"]
+    PICK --> LOAD["text A = full file content"]
+    LOAD --> POLL[/"Poll clipboard every 500 ms"/]
+    POLL --> CHANGED{"Content changed?"}
+    CHANGED -- No --> POLL
+    CHANGED -- Yes --> SELF{"Change written by the app itself?"}
+    SELF -- Yes --> POLL
+    SELF -- No --> BLANK{"Content purely blank?"}
+    BLANK -- Yes --> POLL
+    BLANK -- No --> FEED["Fill Input Text and reset the 500 ms debounce"]
+    FEED --> FIRE{"Debounce elapsed or Match Now clicked"}
+    FIRE --> TEXTB(["text B = input pane content"])
 ```
 
-- 内容无变化、变化来自程序自身写入、或内容为纯空白时都直接回到轮询，不触发匹配
-- 每次填入输入区都重置 500 ms 防抖计时，只有计时到期或手动点击 Match Now 才真正进入匹配
+- Unchanged content, self-written content, and blank content all loop back to polling without triggering a match
+- Every fill restarts the 500 ms debounce; only its expiry or a manual Match Now click actually enters matching
 
-### 检索与输出
+### Search and output
 
 ```mermaid
 flowchart TD
-    TEXTB(["文本B = 输入区内容"]) --> CHUNK{"文本B 长度超过 Chunk?"}
-    CHUNK -- 否 --> SINGLE["单块检索"]
-    CHUNK -- 是 --> MULTI["切块逐块向后检索<br/>任一块未命中即整体失败"]
-    SINGLE --> SCORE["两阶段检索，再作边界恢复与评分"]
+    TEXTB(["text B = input pane content"]) --> CHUNK{"text B longer than Chunk?"}
+    CHUNK -- No --> SINGLE["single-block search"]
+    CHUNK -- Yes --> MULTI["split into chunks, searched forward<br/>any missing chunk fails the whole run"]
+    SINGLE --> SCORE["two-stage search, then boundary recovery and scoring"]
     MULTI --> SCORE
-    SCORE --> FOUND{"超时或未找到候选?"}
-    FOUND -- 是 --> FAIL["结果区显示 No sufficiently similar match found<br/>状态栏记 No match found 与最佳相似度"]
-    FOUND -- 否 --> PASS{"相似度 ≥ 阈值?"}
-    PASS -- 否 --> WEAK["结果区同上一分支<br/>状态栏记 Match successful 与相似度"]
-    PASS -- 是 --> SHOW["显示文本C<br/>红色加粗高亮相同的英文单词"]
-    SHOW --> COPY["文本C 写入剪切板"]
-    COPY --> AUTO{"Auto paste 已勾选?"}
-    AUTO -- 否 --> DONE(["结束"])
-    AUTO -- 是 --> PASTE["向活动窗口注入 Ctrl/Cmd+V"]
+    SCORE --> FOUND{"Timeout or no candidate found?"}
+    FOUND -- Yes --> FAIL["result pane shows No sufficiently similar match found<br/>status bar records No match found and the best similarity"]
+    FOUND -- No --> PASS{"Similarity >= threshold?"}
+    PASS -- No --> WEAK["same pane as the branch above<br/>status bar records Match successful and the similarity"]
+    PASS -- Yes --> SHOW["show text C<br/>shared English words in bold red"]
+    SHOW --> COPY["write text C to the clipboard"]
+    COPY --> AUTO{"Auto paste checked?"}
+    AUTO -- No --> DONE(["exit"])
+    AUTO -- Yes --> PASTE["inject Ctrl/Cmd+V into the active window"]
     PASTE --> DONE
     FAIL --> DONE
     WEAK --> DONE
 ```
 
-- 分块分支仅在文本B长度超过 Chunk 设置时启用；检索本身分为粗筛与精筛两个阶段
-- 只有相似度达标才会显示文本C并写回剪切板，Auto paste 是这之后的独立开关
+- The chunk branch applies only when text B is longer than Chunk; the search itself is always two stages
+- Text C is shown and written back only when similarity passes; Auto paste is an independent switch after that
 
-### 执行模型
+### Execution model
 
-- 检索在**线程池**中执行（单线程串行），GUI 线程只负责派发请求与渲染结果，长文本B不再冻结窗口
-- 结果经信号回到 GUI 线程后统一渲染——高亮、写剪切板、注入粘贴都只在主线程发生
-- 「判为命中还是未命中、要不要复制、要不要粘贴、状态栏写哪一句」由 `controller.py` 决定；该模块不依赖 Qt，两个副作用（写剪切板、注入粘贴）随调用传入，因此窗口只负责渲染它返回的结果
-- 同一时刻只跑一个匹配：运行期间到达的新文本B**只保留最新一个**，先前结果连同其副作用一并丢弃，因此连续编辑不会积压成队列
-- 关闭窗口时等待在途匹配收敛，等待上限即该次匹配自身的时间阈值
+- Searching runs in a **thread pool** (one serial worker); the GUI thread only dispatches requests and renders results, so a long text B no longer freezes the window
+- Results return to the GUI thread through a signal and are rendered there — highlighting, clipboard writes, and paste injection all happen on the main thread
+- `controller.py` decides hit or miss, whether to copy, whether to paste, and which status line to write; the module does not depend on Qt, and both side effects (clipboard write, paste injection) are passed in with the call, so the window only renders what it returns
+- Only one match runs at a time: a text B arriving mid-run **keeps only the newest**, and the earlier result is dropped along with its side effects, so continuous editing never builds a queue
+- Closing the window waits for the in-flight match, bounded by that match's own time threshold
 
-## 匹配算法
+## Matching algorithm
 
-### 检索参数
+### Search parameters
 
-以下取值由文本B长度与界面参数推导得出。
+The values below derive from the length of text B and the UI settings.
 
-| 参数           | 代码                                | 取值                                  |
-| -------------- | ----------------------------------- | ------------------------------------- |
-| 窗口长度基准比 | `base_min_ratio` / `base_max_ratio` | 0.90 ~ 1.35 × len(B)                  |
-| 窗口宽度系数   | `candidate_window_width_scale`      | Win% / 100（界面 0.5 ~ 2.0）          |
-| 上下文扩展长度 | `extra_length`                      | max(4, 8% × len(B))，窗口前后各扩一次 |
-| 粗筛步长       | `coarse_stride`                     | max(1, core_mid // 6)                 |
-| 精筛半径       | `refine_radius`                     | max(2, coarse_stride × 3)             |
+| Parameter | Code | Value |
+| --- | --- | --- |
+| Window length base ratio | `base_min_ratio` / `base_max_ratio` | 0.90 ~ 1.35 × len(B) |
+| Window width scale | `candidate_window_width_scale` | Win% / 100 (UI 0.5 ~ 2.0) |
+| Context extension | `extra_length` | max(4, 8% × len(B)), once on each side |
+| Coarse stride | `coarse_stride` | max(1, core_mid // 6) |
+| Refine radius | `refine_radius` | max(2, coarse_stride × 3) |
 
-窗口长度区间的中心固定为 1.125，Win% 按比例缩放其半宽，下限钳制在 0.55。
+The window-length interval is centred at 1.125; Win% scales its half-width proportionally, floored at 0.55.
 
-### 两阶段检索
+### Two-stage search
 
-1. 粗筛：以 core_mid 长度、按 `coarse_stride` 沿文本A滑窗，用 `fuzz.WRatio` 评分，保留得分最高的若干起点（上限 48）；同时强制纳入当前位置起点与文本A末端起点。
-2. 精筛：对每个粗筛起点在 `±refine_radius` 内以半步长细化，逐个评估候选长度集合（长度跨度 ≤ 14 时全枚举，否则按 `length_step` 取样）。
-3. 相似度达到 1.0 时立即返回。
+1. Coarse: slide a window of core_mid length along text A in `coarse_stride` steps, score with `fuzz.WRatio`, and keep the best start positions (at most 48); the current position and the end of text A are always included.
+2. Refine: for each coarse start, search within `±refine_radius` at half-step granularity, evaluating candidate lengths one by one (all lengths enumerated when the span is <= 14, otherwise sampled by `length_step`).
+3. Return immediately when similarity reaches 1.0.
 
-### 相似度评分
+### Similarity scoring
 
-精筛阶段对单个窗口评分时，先用 `fuzz.WRatio` 做快速判别：若低于 `max(最佳得分 × 100 − 10, 阈值 × 100 − 20, 30)`，直接返回该 WRatio 值，跳过后续计算；否则返回加权组合：
+Refining a single window first runs a fast `fuzz.WRatio` gate: below `max(best score × 100 − 10, threshold × 100 − 20, 30)` the WRatio value is returned as is and the rest is skipped; otherwise the weighted blend is returned:
 
 ```text
 ratio × 0.50 + WRatio × 0.35 + partial_ratio × 0.15
 ```
 
-### 分块匹配
+### Chunked matching
 
-文本B长于 Chunk 时按块切分（界面默认 100 字符），逐块顺序向后检索：
+When text B is longer than Chunk (100 characters by default in the UI) it is split into chunks searched in order:
 
-- 每块从上一次命中的位置继续，并向前回退 `max(4, 块长 / 8)` 字符，避免跨句跳过
-- 任一块找不到匹配，或剩余时间不足，整体判定无匹配（**有意为之**：拼接部分命中的结果无法保证连贯，与其给出半段匹配，不如明确判定无匹配）
-- 全部块命中后，在「各块结果直接拼接」与「连续区间（最小起点 → 最大终点，经边界恢复）」之间择优；最终相似度取「各块相似度均值」与「合并结果相似度」的较大者
+- Each chunk continues from the previous hit and backs up `max(4, chunk length / 8)` characters so sentences are not skipped
+- Any chunk without a match, or insufficient remaining time, fails the whole run (**deliberate**: stitching partial hits cannot guarantee continuity, and an explicit miss beats a half match)
+- When every chunk hits, the run picks the better of "chunks concatenated" and "one continuous span (smallest start → largest end, after boundary recovery)"; the final similarity is the larger of the mean chunk similarity and the merged similarity
 
-界面默认 100 字符：分块越小，单次精筛的字符串越短，总耗时反而下降（实测 600 字文本B：100 字符/块 0.61 s、200 字符/块 0.75 s；8 000 字：100 字符/块 7.7 s、500 字符/块 18.3 s，后者已逼近默认 20 s 超时）。
+100 characters is the UI default: smaller chunks mean shorter strings per refine pass, so total cost drops (measured on a 600-character text B: 0.61 s at 100 chars/chunk, 0.75 s at 200; on 8 000 characters: 7.7 s at 100, 18.3 s at 500 — the latter close to the 20 s default timeout).
 
-候选起点按位置升序精筛，评分并列时归给最早的位置——同分若判给靠后的出现位置，指针会一次推到文本末尾，使后续块失去搜索空间。
+Coarse starts are refined in ascending position order and ties go to the earliest position — awarding a tie to a later occurrence would push the cursor to the end of the text and starve the remaining chunks.
 
-合并阶段的整体评分采用另一组权重：`ratio × 0.55 + WRatio × 0.35 + partial_ratio × 0.10`，比精筛阶段更弱化 partial 匹配的偏置。
+Merging uses a different weight set: `ratio × 0.55 + WRatio × 0.35 + partial_ratio × 0.10`, weakening the partial-match bias further than the refine stage does.
 
-### 边界恢复
+### Boundary recovery
 
-以 `fuzz.partial_ratio_alignment` 的对齐结果作锚点，去除窗口噪音并补回头尾缺失字符，再做两步收尾：
+Using the alignment from `fuzz.partial_ratio_alignment` as an anchor, the window drops noise and takes back characters missing at both ends, then two finishing steps:
 
-- 词边界吸附：ASCII 单词与缩写（`it's`、`don't`）不被切断
-- 句尾标点补齐：最多向后吃 8 个 `.,!?;:)]}"`
+- Word snapping: ASCII words and contractions (`it's`, `don't`) are never cut
+- Sentence-tail punctuation: consume up to 8 of `.,!?;:)]}"`
 
-若恢复后的 ratio 与 WRatio 同时比原窗口低 1 分以上，放弃恢复、保留原窗口。
+If both ratio and WRatio end up more than 1 point below the original window, recovery is discarded and the original window kept.
 
-### 位置推进
+### Position advance
 
-命中后搜索位置推进到**恢复后的匹配末端**；若窗口 core 末端更靠前，则取 core 末端，并且不会回退到本次搜索起点之前。下一次匹配默认从该位置继续，形成顺序推进的匹配序列。
+After a hit the cursor advances to the **end of the recovered match**; if the window core ends earlier, the core end is used, and it never rewinds past the start of this search. The next match continues from there by default, forming a sequentially advancing match series.
 
-## 界面说明
+## UI
 
-窗口初始 500 × 750（最小 380 × 550），启动时停靠屏幕右侧、垂直居中，使用 Fusion 样式，窗口图标取 `assets/icon.svg`。
+The window opens at 500 × 750 (minimum 380 × 550), docked to the right screen edge and vertically centred, with the Fusion style and `assets/icon.svg` as its icon.
 
-### 参考文件
+### Reference file
 
-- 标签显示已选文件名；未选择时为 `Reference Text: No file selected`
-- 文件对话框默认目录为上次使用目录，无记录时用程序所在目录，过滤 `*.txt` 与 `*.md`
-- 目录写入 QSettings（组织 `Cotcher`，应用 `TextMatcher`，键 `last_directory`）
+- The label shows the selected filename; `Reference Text: No file selected` when none is chosen
+- The file dialog defaults to the last used directory, or the program directory when there is no record; filters `*.txt` and `*.md`
+- The directory is stored in QSettings (organisation `Cotcher`, application `TextMatcher`, key `last_directory`)
 
-### 参数行
+### Parameter row
 
-| 控件          | 范围                      | 默认   | 作用             |
-| ------------- | ------------------------- | ------ | ---------------- |
-| Similarity    | 1 ~ 100 %                 | 80 %   | 相似度阈值       |
-| Timeout       | 1 ~ 60 秒                 | 20 秒  | 匹配时间上限     |
-| Chunk         | 50 ~ 2000 字符（步长 50） | 200    | 文本B分块大小    |
-| Win%          | 50 ~ 200 %（步长 10）     | 100 %  | 候选窗口宽度系数 |
-| Always on top | 勾选状态                  | 已勾选 | 窗口置顶         |
-| Auto paste    | 勾选状态                  | 未勾选 | 匹配后自动粘贴   |
+| Control | Range | Default | Effect |
+| --- | --- | --- | --- |
+| Similarity | 1 ~ 100 % | 80 % | Similarity threshold |
+| Timeout | 1 ~ 60 s | 20 s | Match time limit |
+| Chunk | 50 ~ 2000 chars (step 50) | 200 | Chunk size for text B |
+| Win% | 50 ~ 200 % (step 10) | 100 % | Candidate window width scale |
+| Always on top | checked state | checked | Keep the window on top |
+| Auto paste | checked state | unchecked | Paste automatically after a match |
 
-参数行采用流式布局，窗口变窄时自动换行。
+The parameter row uses a flow layout and wraps as the window narrows.
 
-### 输入与结果
+### Input and result
 
-纵向可拖拽分割：
+A vertically draggable split:
 
-- 上半：Input Text 可编辑区（右上角实时显示字符数 `Length: N`）与 Match Now 按钮
-- 下半：Match Result 只读区与 Copy Result 按钮
+- Top: the editable Input Text pane (live character count `Length: N` in its top-right) and the Match Now button
+- Bottom: the read-only Match Result pane and the Copy Result button
 
-### 状态栏
+### Status bar
 
-左侧为状态文本，覆盖等待输入、文件加载成功/失败、匹配成功（含自动复制与自动粘贴的三种结果）、无匹配、复制到剪切板等状态；匹配结束后追加窗口诊断信息：
+The left side is the status text, covering waiting for input, file load success or failure, match success (with the three auto-copy and auto-paste outcomes), no match, and copied to the clipboard; after a match it appends window diagnostics:
 
 ```text
 Window length before expansion: X~Y, after expansion: A~B, chunks: N, coarse candidates: C, refined windows: R
 ```
 
-右侧为监听状态指示：
+The right side is the monitor indicator:
 
-- `● Auto-monitoring clipboard`（绿色）— 轮询进行中
-- `● Clipboard monitor stopped`（灰色）— 已停止
+- `● Auto-monitoring clipboard` (green) — polling
+- `● Clipboard monitor stopped` (grey) — stopped
 
-## 剪切板监听与自复制抑制
+## Clipboard monitoring and self-copy suppression
 
-- 监听在主线程用 QTimer 轮询，默认间隔 500 ms（下限 50 ms）；内容变化即填入输入区并触发 500 ms 防抖匹配
-- 空文本不触发匹配
-- 程序自身写入剪切板（自动复制结果）时登记抑制项：抑制窗口 `max(1.0, 间隔 / 1000 + 0.2)` 秒，且只消费一次，仅吞掉紧随其后的同内容检测，避免结果被当成下一次文本B
-- 停止监听或关闭窗口时清除抑制状态
+- Monitoring polls on the main thread with a QTimer, 500 ms by default (50 ms floor); a content change fills the input pane and arms the 500 ms match debounce
+- Empty text never triggers a match
+- When the app writes the clipboard itself (auto-copying a result) it registers a suppression entry: a window of `max(1.0, interval / 1000 + 0.2)` seconds, consumed once, swallowing only the immediately following detection of the same content so a result is not taken as the next text B
+- Stopping the monitor or closing the window clears the suppression state
 
-## 自动粘贴
+## Auto paste
 
-结果写入剪切板后，若 Auto paste 已勾选，则向当前活动窗口注入粘贴快捷键：
+After the result is written to the clipboard, an enabled Auto paste injects the paste shortcut into the active window:
 
-| 平台    | 实现                                             |
-| ------- | ------------------------------------------------ |
-| Windows | `ctypes` 直接注入 `keybd_event` 的 Ctrl+V        |
-| macOS   | `osascript` 让 System Events 发送 Cmd+V          |
-| Linux   | 不支持，状态栏提示 auto-paste failed/unsupported |
+| Platform | Implementation |
+| --- | --- |
+| Windows | `ctypes` injects Ctrl+V through `keybd_event` |
+| macOS | `osascript` makes System Events send Cmd+V |
+| Linux | unsupported; the status bar reports auto-paste failed/unsupported |
 
-## 安装与运行
+## Install and run
 
-### 环境要求
+### Requirements
 
-- Python ≥ 3.14
-- 运行依赖：`pyside6-essentials`、`rapidfuzz`
-- 打包依赖：`pyinstaller`
+- Python >= 3.14
+- Runtime dependencies: `pyside6-essentials`, `rapidfuzz`
+- Packaging dependency: `pyinstaller`
 
-工程用 uv 管理，依赖声明见 `pyproject.toml`，锁定版本见 `uv.lock`。
+The project is managed with uv; dependencies are declared in `pyproject.toml` and pinned in `uv.lock`.
 
-### 安装
+### Install
 
 ```bash
 uv sync
 ```
 
-### 运行
+### Run
 
 ```bash
 uv run python main.py
 ```
 
-激活 `.venv` 后也可直接 `python main.py`。
+With `.venv` activated, `python main.py` works as well.
 
-## 启动配置（config.toml）
+## Startup configuration (config.toml)
 
-`config.toml` 是启动默认值的**唯一外部来源**，随包分发，共 13 个键。查找顺序：
+`config.toml` is the **only external source** of startup defaults, shipped with the package and holding 13 keys. Lookup order:
 
-1. 可执行文件同级的 `config.toml`——打包后把它放在 exe 旁边即可改参数，无需重新打包
-2. 包内内置的副本（由 `build.py` 的 `--add-data=config.toml:.` 写入；onefile 下解包到临时目录，退出即删）
-3. 源码运行时的仓库根目录
+1. `config.toml` next to the executable — drop it beside the exe after packaging to change parameters without rebuilding
+2. The copy bundled in the package (injected by `build.py` through `--add-data=config.toml:.`; under onefile it unpacks to a temporary directory and is deleted on exit)
+3. The repository root when running from source
 
-三级都取不到时回退到 `config.py` 内置的 `DEFAULT_APP_CONFIG`。键缺失、拼写错误或取值越界都会回退同名默认值并记入日志文件（见「日志」一节），不会抛异常；界面上的改动只对当前运行生效，**不会写回**本文件。
+If all three miss, the built-in `DEFAULT_APP_CONFIG` in `config.py` applies. A missing key, a typo, or an out-of-range value falls back to the same-named default and is written to the log (see "Logging"); nothing raises. UI changes affect only the current run and are **never written back** to this file.
 
-| 键                             | 表      | 范围        | 默认  | 说明                                          |
-| ------------------------------ | ------- | ----------- | ----- | --------------------------------------------- |
-| similarity_threshold           | matcher | 0.01 ~ 1.00 | 0.8   | 相似度阈值，比值（界面显示百分比，0.8 = 80%） |
-| time_threshold                 | matcher | 1 ~ 60      | 20.0  | 检索超时，秒                                  |
-| chunk_size                     | matcher | 50 ~ 2000   | 100   | 文本B 分块阈值，字符                          |
-| candidate_window_width_percent | matcher | 50 ~ 200    | 100   | 候选窗口宽度系数，整数百分比；100 不缩放      |
-| auto_paste_enabled             | ui      | 布尔        | false | 启动时 Auto paste 是否勾选                    |
-| always_on_top                  | ui      | 布尔        | true  | 启动时 Always on top 是否勾选                 |
-| width                          | window  | 200 ~ 10000 | 500   | 初始窗口宽度，像素                            |
-| height                         | window  | 200 ~ 10000 | 750   | 初始窗口高度，像素                            |
-| min_width                      | window  | 100 ~ 10000 | 380   | 最小窗口宽度；大于 width 时折叠为 width       |
-| min_height                     | window  | 100 ~ 10000 | 550   | 最小窗口高度；大于 height 时折叠为 height     |
-| right_margin                   | window  | 0 ~ 500     | 24    | 窗口距屏幕右边缘的距离，像素                  |
-| clipboard_poll_interval        | runtime | 50 ~ 60000  | 500   | 剪切板轮询间隔，毫秒                          |
-| match_debounce                 | runtime | 1 ~ 60000   | 500   | 匹配防抖延迟，毫秒                            |
+| Key | Table | Range | Default | Notes |
+| --- | --- | --- | --- | --- |
+| similarity_threshold | matcher | 0.01 ~ 1.00 | 0.8 | Similarity threshold as a ratio (UI shows percent, 0.8 = 80%) |
+| time_threshold | matcher | 1 ~ 60 | 20.0 | Search timeout, seconds |
+| chunk_size | matcher | 50 ~ 2000 | 100 | Chunk threshold for text B, characters |
+| candidate_window_width_percent | matcher | 50 ~ 200 | 100 | Candidate window width scale, integer percent; 100 does not scale |
+| auto_paste_enabled | ui | boolean | false | Auto paste checked at startup |
+| always_on_top | ui | boolean | true | Always on top checked at startup |
+| width | window | 200 ~ 10000 | 500 | Initial window width, pixels |
+| height | window | 200 ~ 10000 | 750 | Initial window height, pixels |
+| min_width | window | 100 ~ 10000 | 380 | Minimum window width; collapses to `width` when larger |
+| min_height | window | 100 ~ 10000 | 550 | Minimum window height; collapses to `height` when larger |
+| right_margin | window | 0 ~ 500 | 24 | Distance from the right screen edge, pixels |
+| clipboard_poll_interval | runtime | 50 ~ 60000 | 500 | Clipboard poll interval, milliseconds |
+| match_debounce | runtime | 1 ~ 60000 | 500 | Match debounce delay, milliseconds |
 
-`similarity_threshold` 用比值而非百分数：`0.8` 对应界面的 `80%`；写成 `80` 会被钳制为 `1.00`，只打印提示、不做静默换算。`min_width` / `min_height` 是折叠而非钳制：取值大于 `width` / `height` 时按后者生效。
+`similarity_threshold` is a ratio, not a percentage: `0.8` matches the UI's `80%`, while `80` is clamped to `1.00` with a log line and no silent conversion. `min_width` / `min_height` collapse rather than clamp: a value above `width` / `height` loses to the latter.
 
-`config.toml` 与 `config.py` 的 `DEFAULT_APP_CONFIG` 是并列的两份默认值来源，必须保持同步——测试会断言二者相等。
+`config.toml` and `DEFAULT_APP_CONFIG` in `config.py` are two parallel sources of defaults that must stay in sync — a test asserts they are equal.
 
-## 日志
+## Logging
 
-诊断写入可执行文件同级的 `cotcher.log`，源码运行时为仓库根目录。文件按 512 KiB 轮转，保留 3 份历史文件。
+Diagnostics go to `cotcher.log` next to the executable, or to the repository root when running from source. The file rotates at 512 KiB and keeps 3 backups.
 
-打包产物用 `--windowed`，PyInstaller 在该模式下把 `sys.stdout` / `sys.stderr` 置为 `None`，内建 `print()` 会静默丢弃——这份文件因此是 GUI 版本唯一的事后线索。记录内容：
+Builds use `--windowed`, where PyInstaller sets `sys.stdout` / `sys.stderr` to `None` and built-in `print()` is silently dropped — this file is therefore the GUI build's only after-the-fact trail. It records:
 
-- `config.toml` 读取失败，以及每个键的越界钳制与类型回退
-- 剪切板轮询异常、自动粘贴失败
-- 匹配过程异常与结果渲染异常（含堆栈）
+- `config.toml` read failures, plus each key's range clamp and type fallback
+- Clipboard polling errors and auto-paste failures
+- Match and result-rendering exceptions, with tracebacks
 
-每行格式为 `时间 级别 记录器: 消息`。日志路径不可写时（例如只读安装目录）记录会被丢弃，程序照常启动。
+Each line is `time level logger: message`. If the log path is not writable (a read-only install directory, for example) records are dropped and the program still starts.
 
-## 打包
+## Packaging
 
 ```bash
 uv run python build.py
 ```
 
-流程为：清理 `build/` `dist/` `__pycache__/` → PyInstaller 打包 → 注入作者签名 → 可选 Windows 代码签名 → 检查 `dist/` 冗余文件 → 输出体积分析 → 生成平台安装包。任一步骤失败即以非零码退出。
+The flow is: clean `build/` `dist/` `__pycache__/` → PyInstaller → author signature → optional Windows code signing → `dist/` redundancy check → size report → platform installer. Any failing step exits non-zero.
 
-冗余文件检查默认**只报告不删除**：逐一列出命中的文件，删除需显式设置 `COTCHER_CLEAN_DIST=1`。按文件名模式批量删除对冻结产物不安全——`--onedir` 包的可执行文件旁边就是 `*.pyd` / `*.so` / `*.dylib`，删掉它们会损坏产物而构建仍报成功。真要瘦身请用 PyInstaller 的 `--exclude-module`。
+The redundancy check **reports only, never deletes** by default: every hit is listed, and deletion needs `COTCHER_CLEAN_DIST=1`. Pattern-based bulk deletion is unsafe for frozen artifacts — a `--onedir` bundle keeps `*.pyd` / `*.so` / `*.dylib` right beside the executable, and removing them breaks the artifact while the build still reports success. Use PyInstaller's `--exclude-module` to actually slim it down.
 
-### 产物
+### Artifacts
 
-| 平台    | 产物                                                      |
-| ------- | --------------------------------------------------------- |
-| Windows | `cotcher-windows.zip`（内含 `dist/cotcher.exe`）          |
-| macOS   | `cotcher-macos.dmg`（UDZO 格式，内含 `dist/cotcher.app`） |
-| Linux   | `cotcher-linux.tar.gz`（内含 `dist/cotcher`）             |
+| Platform | Artifact |
+| --- | --- |
+| Windows | `cotcher-windows.zip` (contains `dist/cotcher.exe`) |
+| macOS | `cotcher-macos.dmg` (UDZO, contains `dist/cotcher.app`) |
+| Linux | `cotcher-linux.tar.gz` (contains `dist/cotcher`) |
 
-Linux 产物不由 Release 自动产出：`release.yml` 只在 Windows 与 macOS 上构建；需要时在 Linux 主机执行 `uv run python build.py` 自行生成。
+Linux artifacts are not produced by Release: `release.yml` builds only on Windows and macOS; run `uv run python build.py` on a Linux host when needed.
 
-### PyInstaller 参数
+### PyInstaller arguments
 
 ```bash
 python -m PyInstaller main.py \
@@ -296,36 +296,36 @@ python -m PyInstaller main.py \
     --add-data=config.toml:.
 ```
 
-`--add-data` 的分隔符在 Windows 为 `;`，其他平台为 `:`。macOS 额外附加 `--osx-bundle-identifier=com.cotcher.app`，并在可用时附加 `--icon=<生成的 .icns>`；Windows 在 `assets/icon.ico` 存在时附加 `--icon`。
+`--add-data` uses `;` on Windows and `:` elsewhere. macOS additionally gets `--osx-bundle-identifier=com.cotcher.app`, plus `--icon=<generated .icns>` when available; Windows gets `--icon` when `assets/icon.ico` exists.
 
-### 图标
+### Icons
 
-| 平台    | 来源                                                                   | 回退                                         |
-| ------- | ---------------------------------------------------------------------- | -------------------------------------------- |
-| Windows | `assets/icon.ico`                                                      | 缺失则不传 `--icon`，用 PyInstaller 默认图标 |
-| macOS   | 由 `assets/icon.svg` 生成 `assets/icon.icns`；`.icns` 已存在时直接使用 | 缺 SVG、缺工具或转换失败则不传 `--icon`      |
+| Platform | Source | Fallback |
+| --- | --- | --- |
+| Windows | `assets/icon.ico` | omit `--icon` and use the PyInstaller default |
+| macOS | `assets/icon.svg` generates `assets/icon.icns`; an existing `.icns` is used directly | omit `--icon` when the SVG, a tool, or the conversion is missing |
 
-macOS 图标生成依赖系统工具 `rsvg-convert` 与 `iconutil`。
+macOS icon generation relies on the system tools `rsvg-convert` and `iconutil`.
 
-### 作者签名
+### Author signature
 
-构建后向 `dist/cotcher.app/Contents/Info.plist` 写入 `CotcherAuthorSignature` 与 `NSHumanReadableCopyright`，取值来自 `build.py` 的 `AUTHOR_SIGNATURE`。该步骤失败只告警，不中断构建。
+After building, `CotcherAuthorSignature` and `NSHumanReadableCopyright` are written into `dist/cotcher.app/Contents/Info.plist`, taking their values from `AUTHOR_SIGNATURE` in `build.py`. A failure here only warns and does not stop the build.
 
-### Windows 代码签名
+### Windows code signing
 
-默认关闭，需显式启用。签名对象为 `dist/cotcher.exe`，使用 SHA256 文件摘要并带时间戳。
+Off by default, explicitly enabled. It signs `dist/cotcher.exe` with a SHA256 file digest and a timestamp.
 
-| 环境变量                     | 说明                                                    |
-| ---------------------------- | ------------------------------------------------------- |
-| `COTCHER_WINDOWS_SIGN`       | 置 `1`/`true`/`yes`/`on` 启用签名                       |
-| `WINDOWS_SIGN_CERT_FILE`     | 证书文件（.pfx），可选配套 `WINDOWS_SIGN_CERT_PASSWORD` |
-| `WINDOWS_SIGN_CERT_SHA1`     | 改用证书指纹，与证书文件二选一                          |
-| `WINDOWS_SIGNTOOL_PATH`      | `signtool` 路径，默认取 PATH 中的 `signtool`            |
-| `WINDOWS_SIGN_TIMESTAMP_URL` | 时间戳服务，默认 `http://timestamp.digicert.com`        |
+| Variable | Meaning |
+| --- | --- |
+| `COTCHER_WINDOWS_SIGN` | `1`/`true`/`yes`/`on` enables signing |
+| `WINDOWS_SIGN_CERT_FILE` | Certificate file (.pfx), optionally paired with `WINDOWS_SIGN_CERT_PASSWORD` |
+| `WINDOWS_SIGN_CERT_SHA1` | Certificate thumbprint, an alternative to the file |
+| `WINDOWS_SIGNTOOL_PATH` | `signtool` path, defaults to `signtool` on PATH |
+| `WINDOWS_SIGN_TIMESTAMP_URL` | Timestamp service, defaults to `http://timestamp.digicert.com` |
 
-已启用但未提供证书、或 `signtool` 返回非零时，构建失败并输出错误信息。
+Enabled without a certificate, or a non-zero `signtool` exit, fails the build with an error message.
 
-PowerShell 示例：
+PowerShell example:
 
 ```powershell
 $env:COTCHER_WINDOWS_SIGN = "1"
@@ -334,80 +334,80 @@ $env:WINDOWS_SIGN_CERT_PASSWORD = "your-password"
 python .\build.py
 ```
 
-## 持续集成
+## Continuous integration
 
-| 工作流        | 触发条件                                               | 内容                                                                                                 |
-| ------------- | ------------------------------------------------------ | ---------------------------------------------------------------------------------------------------- |
-| `ci.yml`      | 推送到 `main`/`develop`（`v*` 标签除外）、PR 到 `main` | 在 windows-latest 与 macos-latest 矩阵上执行 `uv sync --locked`、回归测试与 `uv run python build.py` |
-| `release.yml` | 推送 `v*` 标签或手动触发                               | 创建 Release，分别在 Windows 与 macOS 构建并上传 `cotcher-windows.zip` 与 `cotcher-macos.dmg`        |
+| Workflow | Trigger | Contents |
+| --- | --- | --- |
+| `ci.yml` | Push to `main`/`develop` (except `v*` tags), PR to `main` | On the windows-latest and macos-latest matrix: `uv sync --locked`, regression tests, and `uv run python build.py` |
+| `release.yml` | `v*` tag push or manual dispatch | Creates a Release, builds on Windows and macOS, and uploads `cotcher-windows.zip` and `cotcher-macos.dmg` |
 
-两个工作流均固定 Python 3.14。
+Both workflows pin Python 3.14.
 
-## 测试
+## Tests
 
-配置层、匹配算法、剪切板抑制状态机与打包脚本各有一份回归测试，放在 `tests/`，用标准库 `unittest`，不引入额外依赖：
+The config layer, the matcher, the clipboard suppression state machine, and the build script each have regression tests under `tests/`, using the standard library `unittest` with no extra dependencies:
 
 ```bash
 uv run python -m unittest discover -s tests -t .
 ```
 
-`tests/test_config.py` 覆盖默认值、越界钳制、类型回退、日志落盘，以及 `config.toml` 与 `cotcher.log` 的查找顺序（可执行文件同级 → `_MEIPASS` → 内置默认值）。它只 import `config`，**不需要 PySide6**，因此可以直接用系统解释器运行：
+`tests/test_config.py` covers defaults, range clamps, type fallbacks, log output, and the `config.toml` / `cotcher.log` lookup order (next to the executable → `_MEIPASS` → built-in defaults). It imports only `config` and **needs no PySide6**, so the system interpreter can run it directly:
 
 ```bash
 python -m unittest tests.test_config
 ```
 
-`tests/test_clipboard.py` 覆盖自复制抑制状态机（单次消费、超时清空、内容不匹配时保持待命）与轮询间隔下限；`ClipboardMonitor` 无需 `QApplication` 即可构造，因此这一份同样不依赖 Qt 事件循环。
+`tests/test_clipboard.py` covers the self-copy suppression state machine (single consumption, clearing on timeout, staying armed on a content mismatch) and the poll-interval floor; `ClipboardMonitor` constructs without a `QApplication`, so this suite needs no Qt event loop either.
 
-`tests/test_matcher.py` 覆盖分块匹配的位置推进与重复内容场景。它 import 的是算法层 `matcher`，而 `matcher.py` 不依赖 PySide6，所以这一份除了 rapidfuzz 之外不需要任何 GUI 依赖：
+`tests/test_matcher.py` covers chunked-match position advance and repeated-content cases. It imports the algorithm layer `matcher`, and `matcher.py` does not depend on PySide6, so nothing beyond rapidfuzz is required:
 
 ```bash
 python -m unittest tests.test_matcher
 ```
 
-其中一项标记为 `expectedFailure`，记录了一个尚未修复的边界情形：文本A由同一条语句均匀重复时，满分窗口可能先落在尾部，把后续块挤出搜索空间。
+One case is marked `expectedFailure`, recording an unfixed edge case: when text A repeats a single sentence evenly, a perfect-scoring window may land at the tail first and push later chunks out of the search space.
 
-`tests/test_controller.py` 覆盖结果判定与四条状态栏文案分支（自动粘贴成功、失败、未启用，以及未命中），同样不依赖 Qt：`MatchController` 的两个副作用以可调用对象注入，测试里换成记录器即可。
+`tests/test_controller.py` covers result decisions and the four status-line branches (auto-paste success, failure, not enabled, and miss), again with no Qt: `MatchController` receives its two side effects as callables, so tests can swap in recorders.
 
 ```bash
 python -m unittest tests.test_controller
 ```
 
-`tests/test_build.py` 覆盖打包脚本的两个 `dist/` 助手（体积统计与冗余文件清理）：它们接受 `dist_dir` 参数以便指向临时目录，清理默认只报告不删除。
+`tests/test_build.py` covers the two `dist/` helpers in the build script (size accounting and redundancy cleanup): both accept a `dist_dir` so they can point at a temporary directory, and cleanup reports only by default.
 
-## 项目结构
+## Project layout
 
-源码分层且依赖单向：`main` 依赖五个职责模块与 `config` / `paths`；`controller` 只依赖 `matcher` 的数据类型；`clipboard` 与 `paste` 只从 `config` 取日志记录器名；`matcher`、`layout`、`paste` 不 import 本项目的任何模块。
+The source is layered with one-way dependencies: `main` depends on the five responsibility modules plus `config` / `paths`; `controller` depends only on `matcher`'s data types; `clipboard` and `paste` take only the logger name from `config`; `matcher`, `layout`, and `paste` import nothing from this project.
 
-被拆出去的公开名仍由 `main` 重新导出（见其 `__all__`），`from main import TextMatcher` 一直可用。
+Public names that were split out are still re-exported by `main` (see its `__all__`), so `from main import TextMatcher` keeps working.
 
-五个模块一律留在仓库根，不进子包：`resolve_asset_path` 以 `paths.py` 所在目录为基准（打包时替换为 `sys._MEIPASS`），把 `paths.py` 搬进子包会让**源码运行**解析不到 `config.toml` 与 `assets/icon.svg`，而打包版照常工作——这种只在源码运行下暴露的故障极难察觉，因此以「所有模块同处仓库根」为硬约束。
+All modules stay at the repository root and never move into a subpackage: `resolve_asset_path` resolves against the directory holding `paths.py` (replaced by `sys._MEIPASS` when frozen), so moving `paths.py` into a subpackage breaks **source runs** for `config.toml` and `assets/icon.svg` while the frozen build keeps working — a failure that appears only when running from source and is therefore hard to spot, which is why "every module at the repository root" is a hard constraint.
 
 ```text
 cotcher/
-├── main.py                        # 窗口、线程池桥接与入口：MainWindow / MatchSignals / MatchTask / main()
-├── matcher.py                     # 匹配算法层，不依赖 Qt：TextMatcher / run_match / MatchResult / MatchOutcome
-├── controller.py                  # 结果判定与文案策略，不依赖 Qt：MatchController / MatchPresentation
-├── clipboard.py                   # 剪切板轮询与自复制抑制：ClipboardMonitor
-├── paste.py                       # 粘贴键注入，按平台分支：auto_paste()
-├── layout.py                      # 参数行的流式布局：FlowLayout
-├── config.py                      # 配置层：内置默认值、config.toml 读取与钳制
-├── paths.py                       # 资源路径解析，源码运行与 onefile 打包通用
-├── config.toml                    # 启动默认值的外部来源，随包分发
-├── build.py                       # PyInstaller 打包脚本
+├── main.py                        # Window, thread-pool bridge, entry point: MainWindow / MatchSignals / MatchTask / main()
+├── matcher.py                     # Matching algorithm, no Qt: TextMatcher / run_match / MatchResult / MatchOutcome
+├── controller.py                  # Result decisions and wording, no Qt: MatchController / MatchPresentation
+├── clipboard.py                   # Clipboard polling and self-copy suppression: ClipboardMonitor
+├── paste.py                       # Paste-key injection, branched per platform: auto_paste()
+├── layout.py                      # Flow layout for the parameter row: FlowLayout
+├── config.py                      # Config layer: built-in defaults, config.toml reading and clamping
+├── paths.py                       # Resource path resolution, source runs and onefile builds alike
+├── config.toml                    # External source of startup defaults, shipped with the package
+├── build.py                       # PyInstaller build script
 ├── tests/
-│   ├── __init__.py                # 包标记，unittest 发现据此递归进 tests/
-│   ├── test_config.py             # 配置层回归测试，只依赖标准库
-│   ├── test_clipboard.py          # 自复制抑制状态机回归测试，无需 QApplication
-│   ├── test_matcher.py            # 分块匹配回归测试，只需算法层，无 Qt 依赖
-│   ├── test_controller.py         # 结果判定与文案分支回归测试，只需策略层，无 Qt 依赖
-│   └── test_build.py              # 打包脚本 dist/ 助手回归测试
-├── pyproject.toml                 # 项目元数据、依赖与 ruff 配置
-├── uv.lock                        # uv 锁定文件
+│   ├── __init__.py                # Package marker so unittest discovery recurses into tests/
+│   ├── test_config.py             # Config layer regression tests, standard library only
+│   ├── test_clipboard.py          # Self-copy suppression state machine, no QApplication needed
+│   ├── test_matcher.py            # Chunked matching regression tests, algorithm layer only
+│   ├── test_controller.py         # Result decisions and wording branches, policy layer only
+│   └── test_build.py              # Build script dist/ helper regression tests
+├── pyproject.toml                 # Project metadata, dependencies, ruff config
+├── uv.lock                        # uv lockfile
 ├── assets/
-│   ├── icon.svg                   # 源图标（窗口图标，兼 macOS .icns 生成源）
-│   ├── icon.icns                  # macOS 图标
-│   └── icon.ico                   # Windows 图标
+│   ├── icon.svg                   # Source icon (window icon, also the macOS .icns source)
+│   ├── icon.icns                  # macOS icon
+│   └── icon.ico                   # Windows icon
 ├── .github/workflows/
 │   ├── ci.yml
 │   └── release.yml
@@ -415,6 +415,6 @@ cotcher/
 └── LICENSE
 ```
 
-## 许可证
+## License
 
-GNU General Public License v3.0，全文见 `LICENSE`。
+GNU General Public License v3.0; see `LICENSE` for the full text.

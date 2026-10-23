@@ -444,8 +444,11 @@ The chunk diagnostics have a trap worth knowing: `CHUNK_SIZES` must all stay bel
 the chunked path; asserting on the status-bar report (`chunks:` present) is the only
 observable proof that chunking actually ran.
 
-For manual runs of the GUI there is a matched fixture pair: `tests/reference.txt` (1 676
-characters, five paragraphs) and `tests/input.txt` (a 277-character excerpt starting at
-offset 817). Load the first as the reference text and paste the second as text B; under the
-defaults (80 %, chunk 100) the run reports 100 % similarity, three chunks, and recovers the
-excerpt verbatim. Both files are tracked even though `*.txt` is ignored repository-wide.
+For manual runs of the GUI there is a matched fixture pair: `tests/reference.txt` (2 186
+characters, seven paragraphs) and `tests/input.txt` (1 861 characters, about 85 % of text A)
+— the six paragraphs following the opening one, with four phrases edited. Load the first as
+the reference text and paste the second as text B; under the defaults (80 %, chunk 100) the
+run reports roughly 97 % similarity across 19 chunks and recovers the span starting at
+offset 301. The edits are deliberate: a verbatim copy would highlight every word and prove
+nothing about the highlighter. Both files are tracked even though `*.txt` is ignored
+repository-wide.

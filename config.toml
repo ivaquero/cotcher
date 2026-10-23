@@ -1,0 +1,54 @@
+# Cotcher default parameters
+#
+# This file is the single external source of the startup defaults; lookup order:
+#   1. config.toml next to the executable (used when present, so parameters can be
+#      changed without repackaging)
+#   2. the copy bundled into the package (written by tools/build.py --add-data)
+#
+# A key that is missing, mistyped or out of range falls back to the same-named value in
+# DEFAULT_APP_CONFIG (config.py); a notice is printed to the console. Ranges match the UI.
+#
+# Note: these are startup defaults only. Values changed in the UI apply to the current
+# run only and are never written back here.
+
+[matcher]
+# Similarity threshold as a ratio (the UI shows a percentage: 0.8 = 80%).
+# Range 0.01 ~ 1.00
+similarity_threshold = 0.8
+
+# Search timeout in seconds (the UI rounds it to whole seconds). Range 1 ~ 60
+time_threshold = 20.0
+
+# Text B is split into chunks beyond this length. Range 50 ~ 2000
+chunk_size = 100
+
+# Candidate window width factor as an integer percentage; 100 disables scaling.
+# Range 50 ~ 200
+candidate_window_width_percent = 100
+
+[ui]
+# Whether "Auto paste" is checked at startup (inject Ctrl/Cmd+V after a match)
+auto_paste_enabled = false
+
+# Whether "Always on top" is checked at startup
+always_on_top = true
+
+[window]
+# Initial window width and height, in pixels. Range 200 ~ 10000
+width = 500
+height = 750
+
+# Minimum window width and height, in pixels. Range 100 ~ 10000; collapses to the
+# size above when larger
+min_width = 380
+min_height = 550
+
+# Gap between the window and the right edge of the desktop, in pixels. Range 0 ~ 500
+right_margin = 24
+
+[runtime]
+# Clipboard polling interval, in milliseconds. Range 50 ~ 60000
+clipboard_poll_interval = 500
+
+# Match debounce delay, in milliseconds. Range 1 ~ 60000
+match_debounce = 500

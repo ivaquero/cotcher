@@ -1,25 +1,34 @@
 #!/usr/bin/env python3
-"""Cotcher 主程序 - 文本匹配工具."""
+"""Cotcher main program - the window, the thread-pool bridge, and the entry point.
 
-import heapq
+The code sits in five layers that no longer share a file:
+
+``matcher``    the matching algorithm, free of Qt
+``controller`` the policy between a finished match and the window, free of Qt
+``clipboard``  the clipboard polling state machine
+``paste``      paste-key injection, one branch per platform
+``layout``     the wrapping parameter-row layout
+
+Their public names are re-exported below, so ``from main import TextMatcher``
+keeps working for callers written before the split.
+"""
+
+import logging
 import os
 import re
-import subprocess
 import sys
-import time
-from dataclasses import dataclass
 
 from PySide6.QtCore import (
     QObject,
-    QPoint,
-    QRect,
+    QRunnable,
     QSettings,
-    QSize,
+    QThreadPool,
     QTimer,
     Qt,
     Signal,
 )
 from PySide6.QtGui import (
+    QCloseEvent,
     QColor,
     QFont,
     QGuiApplication,
@@ -33,7 +42,6 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
     QLabel,
-    QLayout,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -41,975 +49,191 @@ from PySide6.QtWidgets import (
     QSlider,
     QSpinBox,
     QSplitter,
-    QStyle,
     QTextEdit,
     QVBoxLayout,
     QWidget,
 )
-from rapidfuzz import fuzz
+
+from clipboard import ClipboardMonitor
+from config import LOGGER_NAME, configure_logging, load_app_config
+from controller import MatchController
+from layout import FlowLayout
+from matcher import (
+    MatchOutcome,
+    TextMatcher,
+    is_ascii_word_char,
+    is_word_boundary,
+    run_match,
+)
+from paste import auto_paste
+from paths import resolve_asset_path
+
+# Compatibility surface: these four modules were one file, so their public
+# names stay importable from here. Listing them in __all__ is what marks the
+# two the window does not call itself as deliberate re-exports.
+__all__ = [
+    "ClipboardMonitor",
+    "FlowLayout",
+    "MainWindow",
+    "MatchOutcome",
+    "MatchSignals",
+    "MatchTask",
+    "TextMatcher",
+    "auto_paste",
+    "is_ascii_word_char",
+    "is_word_boundary",
+    "main",
+    "run_match",
+]
+
+logger = logging.getLogger(f"{LOGGER_NAME}.main")
 
 
-class FlowLayout(QLayout):
-    """Wrap child widgets onto new rows when horizontal space is limited."""
+class MatchSignals(QObject):
+    """Signal carrier for MatchTask, which cannot own signals as a QRunnable.
 
-    def __init__(self, parent=None, margin=0, hspacing=-1, vspacing=-1):
-        super().__init__(parent)
-        self._item_list = []
-        self._hspace = hspacing
-        self._vspace = vspacing
-        self.setContentsMargins(margin, margin, margin, margin)
+    Deliberately left unparented: a run in flight outlives the window, and
+    emitting from a destroyed Qt object is fatal while emitting from a live one
+    with no receivers is harmless.
+    """
 
-    def __del__(self):
-        item = self.takeAt(0)
-        while item:
-            item = self.takeAt(0)
-
-    def addItem(self, item):
-        self._item_list.append(item)
-
-    def count(self):
-        return len(self._item_list)
-
-    def itemAt(self, index):
-        if 0 <= index < len(self._item_list):
-            return self._item_list[index]
-        return None
-
-    def takeAt(self, index):
-        if 0 <= index < len(self._item_list):
-            return self._item_list.pop(index)
-        return None
-
-    def expandingDirections(self):
-        return Qt.Orientation(0)
-
-    def hasHeightForWidth(self):
-        return True
-
-    def heightForWidth(self, width):
-        return self._do_layout(QRect(0, 0, width, 0), True)
-
-    def setGeometry(self, rect):
-        super().setGeometry(rect)
-        self._do_layout(rect, False)
-
-    def sizeHint(self):
-        return self.minimumSize()
-
-    def minimumSize(self):
-        size = QSize()
-        for item in self._item_list:
-            size = size.expandedTo(item.minimumSize())
-        left, top, right, bottom = self.getContentsMargins()
-        size += QSize(left + right, top + bottom)
-        return size
-
-    def horizontalSpacing(self):
-        if self._hspace >= 0:
-            return self._hspace
-        return self._smart_spacing(QStyle.PixelMetric.PM_LayoutHorizontalSpacing)
-
-    def verticalSpacing(self):
-        if self._vspace >= 0:
-            return self._vspace
-        return self._smart_spacing(QStyle.PixelMetric.PM_LayoutVerticalSpacing)
-
-    def _do_layout(self, rect, test_only):
-        left, top, right, bottom = self.getContentsMargins()
-        effective_rect = rect.adjusted(+left, +top, -right, -bottom)
-        x = effective_rect.x()
-        y = effective_rect.y()
-        line_height = 0
-
-        for item in self._item_list:
-            widget = item.widget()
-            space_x = self.horizontalSpacing()
-            if space_x == -1:
-                space_x = widget.style().layoutSpacing(
-                    QSizePolicy.ControlType.PushButton,
-                    QSizePolicy.ControlType.PushButton,
-                    Qt.Horizontal,
-                )
-            space_y = self.verticalSpacing()
-            if space_y == -1:
-                space_y = widget.style().layoutSpacing(
-                    QSizePolicy.ControlType.PushButton,
-                    QSizePolicy.ControlType.PushButton,
-                    Qt.Vertical,
-                )
-
-            next_x = x + item.sizeHint().width() + space_x
-            if next_x - space_x > effective_rect.right() and line_height > 0:
-                x = effective_rect.x()
-                y = y + line_height + space_y
-                next_x = x + item.sizeHint().width() + space_x
-                line_height = 0
-
-            if not test_only:
-                item.setGeometry(QRect(QPoint(x, y), item.sizeHint()))
-
-            x = next_x
-            line_height = max(line_height, item.sizeHint().height())
-
-        return y + line_height - rect.y() + bottom
-
-    def _smart_spacing(self, pm):
-        parent = self.parent()
-        if parent is None:
-            return -1
-        if parent.isWidgetType():
-            return parent.style().pixelMetric(pm, None, parent)
-        return parent.spacing()
+    finished = Signal(object)
 
 
-@dataclass(frozen=True)
-class WindowPlan:
-    """Length plan before and after opening window context."""
-
-    core_min_length: int
-    core_mid_length: int
-    core_max_length: int
-    opened_min_length: int
-    opened_mid_length: int
-    opened_max_length: int
-    extra_length: int
-    coarse_stride: int
-    refine_radius: int
-    length_step: int
-
-
-class TextMatcher:
-    """文本匹配器：基于 rapidfuzz 的两阶段匹配（粗筛 + 精筛）。"""
+class MatchTask(QRunnable):
+    """One matching run, executed on the window's thread pool."""
 
     def __init__(
         self,
+        signals: MatchSignals,
         text_a: str,
+        text_b: str,
         similarity_threshold: float,
         time_threshold: float,
-        chunk_size: int = 400,
-        candidate_window_width_scale: float = 1.0,
-    ):
+        chunk_size: int,
+        window_width_scale: float,
+    ) -> None:
+        super().__init__()
+        self.signals = signals
         self.text_a = text_a
+        self.text_b = text_b
         self.similarity_threshold = similarity_threshold
         self.time_threshold = time_threshold
-        self.chunk_size = max(1, int(chunk_size))
-        self.candidate_window_width_scale = max(
-            0.2, float(candidate_window_width_scale)
-        )
-        self.last_search_end_pos = 0
-        self.last_match_debug: dict[str, object] = {}
-
-    def _build_window_plan(self, text_b_length: int) -> WindowPlan:
-        """Build window ranges before and after context expansion."""
-        base_min_ratio = 0.90
-        base_max_ratio = 1.35
-        center_ratio = (base_min_ratio + base_max_ratio) / 2.0
-        half_width = (
-            (base_max_ratio - base_min_ratio) / 2.0 * self.candidate_window_width_scale
-        )
-        min_ratio = max(0.55, center_ratio - half_width)
-        max_ratio = max(min_ratio + 0.05, center_ratio + half_width)
-
-        core_min = max(1, int(text_b_length * min_ratio))
-        core_max = max(core_min, int(text_b_length * max_ratio))
-        core_mid = max(core_min, min(core_max, text_b_length))
-
-        # 额外上下文扩大，降低命中片段在头尾被截断的概率。
-        extra_length = max(4, int(text_b_length * 0.08))
-        text_a_length = len(self.text_a)
-        opened_min = min(text_a_length, core_min + extra_length * 2)
-        opened_mid = min(text_a_length, core_mid + extra_length * 2)
-        opened_max = min(text_a_length, core_max + extra_length * 2)
-
-        coarse_stride = max(1, core_mid // 6)
-        refine_radius = max(2, coarse_stride * 3)
-        length_step = max(1, (core_max - core_min) // 8)
-
-        return WindowPlan(
-            core_min_length=core_min,
-            core_mid_length=core_mid,
-            core_max_length=core_max,
-            opened_min_length=opened_min,
-            opened_mid_length=opened_mid,
-            opened_max_length=opened_max,
-            extra_length=extra_length,
-            coarse_stride=coarse_stride,
-            refine_radius=refine_radius,
-            length_step=length_step,
-        )
-
-    def _is_timeout(self, start_time: float, timeout_limit: float) -> bool:
-        return (time.time() - start_time) > timeout_limit
-
-    def _make_window(
-        self, window_start: int, core_length: int, extra_length: int
-    ) -> tuple[str, int]:
-        text_a_length = len(self.text_a)
-        core_end = min(text_a_length, window_start + core_length)
-        opened_start = max(0, window_start - extra_length)
-        opened_end = min(text_a_length, core_end + extra_length)
-        return self.text_a[opened_start:opened_end], (opened_end - 1)
-
-    def _build_length_candidates(self, plan: WindowPlan) -> list[int]:
-        range_size = plan.core_max_length - plan.core_min_length
-        if range_size <= 14:
-            return list(range(plan.core_min_length, plan.core_max_length + 1))
-
-        candidates: set[int] = {
-            plan.core_min_length,
-            plan.core_mid_length,
-            plan.core_max_length,
-        }
-        for length in range(
-            plan.core_min_length,
-            plan.core_max_length + 1,
-            plan.length_step,
-        ):
-            candidates.add(length)
-        return sorted(candidates)
-
-    def _collect_coarse_starts(
-        self,
-        text_b: str,
-        search_start_pos: int,
-        plan: WindowPlan,
-        start_time: float,
-        timeout_limit: float,
-    ) -> tuple[list[int], bool]:
-        text_a_length = len(self.text_a)
-        if search_start_pos >= text_a_length:
-            return [], False
-
-        max_candidates = min(
-            48, max(10, text_a_length // max(80, plan.core_mid_length * 2))
-        )
-        candidate_heap: list[tuple[float, int]] = []
-        forced_starts = {
-            search_start_pos,
-            max(search_start_pos, text_a_length - plan.core_mid_length),
-        }
-
-        for forced_start in forced_starts:
-            window, _ = self._make_window(
-                forced_start,
-                plan.core_mid_length,
-                plan.extra_length,
-            )
-            score = fuzz.WRatio(text_b, window)
-            heapq.heappush(candidate_heap, (score, forced_start))
-
-        for window_start in range(search_start_pos, text_a_length, plan.coarse_stride):
-            if self._is_timeout(start_time, timeout_limit):
-                return [], True
-
-            window, _ = self._make_window(
-                window_start,
-                plan.core_mid_length,
-                plan.extra_length,
-            )
-            score = fuzz.WRatio(text_b, window)
-            if len(candidate_heap) < max_candidates:
-                heapq.heappush(candidate_heap, (score, window_start))
-            elif score > candidate_heap[0][0]:
-                heapq.heapreplace(candidate_heap, (score, window_start))
-
-        starts = [item[1] for item in sorted(candidate_heap, reverse=True)]
-        return list(dict.fromkeys(starts)), False
-
-    def _calculate_similarity(
-        self, text_b: str, window_text: str, best_similarity: float
-    ) -> float:
-        weighted_score = fuzz.WRatio(text_b, window_text)
-        floor_score = max(
-            best_similarity * 100.0 - 10.0,
-            self.similarity_threshold * 100.0 - 20.0,
-            30.0,
-        )
-        if weighted_score < floor_score:
-            return weighted_score / 100.0
-
-        ratio_score = fuzz.ratio(text_b, window_text)
-        partial_score = fuzz.partial_ratio(text_b, window_text)
-        return (
-            ratio_score * 0.50 + weighted_score * 0.35 + partial_score * 0.15
-        ) / 100.0
-
-    @staticmethod
-    def _is_ascii_word_char(char: str) -> bool:
-        """Only treat ASCII alnum and underscore as word chars."""
-        return char.isascii() and (char.isalnum() or char == "_")
-
-    @staticmethod
-    def _is_ascii_apostrophe(char: str) -> bool:
-        """Apostrophes used in English contractions."""
-        return char in {"'", "’"}
-
-    def _is_token_join(self, left_index: int, right_index: int) -> bool:
-        """Whether two adjacent characters belong to the same English token."""
-        text_len = len(self.text_a)
-        if left_index < 0 or right_index >= text_len:
-            return False
-
-        left_char = self.text_a[left_index]
-        right_char = self.text_a[right_index]
-
-        if self._is_ascii_word_char(left_char) and self._is_ascii_word_char(right_char):
-            return True
-
-        # Keep contractions together: it|'s, don|'t, I|'m.
-        if self._is_ascii_apostrophe(left_char) and self._is_ascii_word_char(
-            right_char
-        ):
-            left_prev = self.text_a[left_index - 1] if left_index - 1 >= 0 else ""
-            return self._is_ascii_word_char(left_prev)
-
-        if self._is_ascii_apostrophe(right_char) and self._is_ascii_word_char(
-            left_char
-        ):
-            right_next = (
-                self.text_a[right_index + 1] if right_index + 1 < text_len else ""
-            )
-            return self._is_ascii_word_char(right_next)
-
-        return False
-
-    @staticmethod
-    def _is_trailing_punctuation_char(char: str) -> bool:
-        """Characters that should stay attached to sentence endings."""
-        return char in '.,!?;:)]}"'
-
-    def _extend_trailing_punctuation(self, start: int, end: int) -> int:
-        """Include punctuation directly following the matched tail."""
-        text_len = len(self.text_a)
-        if end <= start or end >= text_len:
-            return end
-
-        prev_char = self.text_a[end - 1]
-        if not (
-            self._is_ascii_word_char(prev_char)
-            or self._is_trailing_punctuation_char(prev_char)
-        ):
-            return end
-
-        current = end
-        max_scan = 8
-        scanned = 0
-        while current < text_len and scanned < max_scan:
-            char = self.text_a[current]
-            if self._is_trailing_punctuation_char(char):
-                current += 1
-                scanned += 1
-                continue
-            break
-
-        return current
-
-    def _snap_to_word_boundaries(self, start: int, end: int) -> tuple[int, int]:
-        """Expand range to avoid cutting an ASCII word at either boundary."""
-        text_len = len(self.text_a)
-        start = max(0, min(start, text_len))
-        end = max(start, min(end, text_len))
-
-        max_scan = 64
-        left_scan = 0
-        while (
-            start > 0
-            and start < text_len
-            and left_scan < max_scan
-            and self._is_token_join(start - 1, start)
-        ):
-            start -= 1
-            left_scan += 1
-
-        right_scan = 0
-        while (
-            end > 0
-            and end < text_len
-            and right_scan < max_scan
-            and self._is_token_join(end - 1, end)
-        ):
-            end += 1
-            right_scan += 1
-
-        return (start, end)
-
-    def _recover_missing_edges(
-        self,
-        text_b: str,
-        match_start: int,
-        match_end: int,
-    ) -> tuple[str, int, int]:
-        """Realign boundaries to recover missing head/tail words and trim noise."""
-        if match_start < 0 or match_end <= match_start or not text_b:
-            return ("", match_start, match_end)
-
-        original_text = self.text_a[match_start:match_end]
-        if not original_text:
-            return ("", match_start, match_end)
-
-        alignment = fuzz.partial_ratio_alignment(text_b, original_text)
-        src_start = int(alignment.src_start)
-        src_end = int(alignment.src_end)
-        dest_start = int(alignment.dest_start)
-        dest_end = int(alignment.dest_end)
-
-        # 以对齐片段为锚点：去掉窗口噪音，并补回 text_b 未覆盖到的头尾字符。
-        aligned_start = match_start + dest_start
-        aligned_end = match_start + dest_end
-        candidate_start = aligned_start - src_start
-        candidate_end = aligned_end + (len(text_b) - src_end)
-
-        max_expand = max(10, int(len(text_b) * 0.45))
-        candidate_start = max(match_start - max_expand, candidate_start)
-        candidate_end = min(match_end + max_expand, candidate_end)
-        candidate_start = max(0, candidate_start)
-        candidate_end = min(len(self.text_a), candidate_end)
-        candidate_start, candidate_end = self._snap_to_word_boundaries(
-            candidate_start,
-            candidate_end,
-        )
-        candidate_end = self._extend_trailing_punctuation(
-            candidate_start,
-            candidate_end,
-        )
-
-        if candidate_end <= candidate_start:
-            return (original_text, match_start, match_end)
-
-        candidate_text = self.text_a[candidate_start:candidate_end]
-        if not candidate_text:
-            return (original_text, match_start, match_end)
-
-        base_ratio = fuzz.ratio(text_b, original_text)
-        candidate_ratio = fuzz.ratio(text_b, candidate_text)
-        base_weighted = fuzz.WRatio(text_b, original_text)
-        candidate_weighted = fuzz.WRatio(text_b, candidate_text)
-
-        if (
-            candidate_ratio + 1.0 < base_ratio
-            and candidate_weighted + 1.0 < base_weighted
-        ):
-            return (original_text, match_start, match_end)
-
-        return (candidate_text, candidate_start, candidate_end)
-
-    def _score_full_match_candidate(self, text_b: str, candidate_text: str) -> float:
-        """Score full-length candidates with reduced partial-match bias."""
-        if not text_b or not candidate_text:
-            return 0.0
-
-        ratio_score = fuzz.ratio(text_b, candidate_text)
-        weighted_score = fuzz.WRatio(text_b, candidate_text)
-        partial_score = fuzz.partial_ratio(text_b, candidate_text)
-        return (
-            ratio_score * 0.55 + weighted_score * 0.35 + partial_score * 0.10
-        ) / 100.0
-
-    def _merge_chunk_matches(
-        self,
-        text_b: str,
-        matched_chunks: list[str],
-        chunk_ranges: list[tuple[int, int]],
-    ) -> tuple[str, float, int]:
-        """Choose between direct chunk concat and contiguous span recovery."""
-        concat_match = "".join(matched_chunks)
-        concat_score = self._score_full_match_candidate(text_b, concat_match)
-        concat_end = chunk_ranges[-1][1] - 1 if chunk_ranges else -1
-
-        if not chunk_ranges:
-            return (concat_match, concat_score, concat_end)
-
-        merged_start = min(item[0] for item in chunk_ranges)
-        merged_end = max(item[1] for item in chunk_ranges)
-        if merged_end <= merged_start:
-            return (concat_match, concat_score, concat_end)
-
-        contiguous_match = self.text_a[merged_start:merged_end]
-        if not contiguous_match:
-            return (concat_match, concat_score, concat_end)
-
-        contiguous_match, _, contiguous_end = self._recover_missing_edges(
-            text_b,
-            merged_start,
-            merged_end,
-        )
-        contiguous_score = self._score_full_match_candidate(text_b, contiguous_match)
-        contiguous_last_pos = contiguous_end - 1
-
-        concat_gap = abs(len(concat_match) - len(text_b))
-        contiguous_gap = abs(len(contiguous_match) - len(text_b))
-        length_tolerance = max(6, len(text_b) // 25)
-        prefer_contiguous = (
-            contiguous_score >= concat_score - 0.015
-            and contiguous_gap <= concat_gap + length_tolerance
-        )
-
-        if prefer_contiguous or contiguous_score > concat_score + 0.01:
-            return (contiguous_match, contiguous_score, contiguous_last_pos)
-
-        return (concat_match, concat_score, concat_end)
-
-    def _build_single_debug(
-        self,
-        text_b_length: int,
-        plan: WindowPlan,
-        coarse_candidates: int,
-        evaluated_windows: int,
-        candidate_lengths: int,
-    ) -> dict[str, int]:
-        return {
-            "text_b_length": text_b_length,
-            "before_min": plan.core_min_length,
-            "before_mid": plan.core_mid_length,
-            "before_max": plan.core_max_length,
-            "after_min": plan.opened_min_length,
-            "after_mid": plan.opened_mid_length,
-            "after_max": plan.opened_max_length,
-            "coarse_stride": plan.coarse_stride,
-            "coarse_candidates": coarse_candidates,
-            "candidate_lengths": candidate_lengths,
-            "evaluated_windows": evaluated_windows,
-        }
-
-    def _store_last_debug(self, chunk_debugs: list[dict[str, int]]) -> None:
-        if not chunk_debugs:
-            self.last_match_debug = {}
-            return
-
-        before_min = min(item["before_min"] for item in chunk_debugs)
-        before_max = max(item["before_max"] for item in chunk_debugs)
-        after_min = min(item["after_min"] for item in chunk_debugs)
-        after_max = max(item["after_max"] for item in chunk_debugs)
-        self.last_match_debug = {
-            "chunk_count": len(chunk_debugs),
-            "before_min": before_min,
-            "before_max": before_max,
-            "after_min": after_min,
-            "after_max": after_max,
-            "coarse_candidates": sum(
-                item["coarse_candidates"] for item in chunk_debugs
-            ),
-            "evaluated_windows": sum(
-                item["evaluated_windows"] for item in chunk_debugs
-            ),
-            "chunk_debugs": chunk_debugs,
-        }
-
-    def get_last_window_report(self) -> str:
-        if not self.last_match_debug:
-            return ""
-
-        before_min = int(self.last_match_debug["before_min"])
-        before_max = int(self.last_match_debug["before_max"])
-        after_min = int(self.last_match_debug["after_min"])
-        after_max = int(self.last_match_debug["after_max"])
-        chunk_count = int(self.last_match_debug["chunk_count"])
-        coarse_candidates = int(self.last_match_debug["coarse_candidates"])
-        evaluated_windows = int(self.last_match_debug["evaluated_windows"])
-
-        chunk_part = f", chunks: {chunk_count}" if chunk_count > 1 else ""
-        return (
-            f"Window length before expansion: {before_min}~{before_max}, "
-            f"after expansion: {after_min}~{after_max}{chunk_part}, "
-            f"coarse candidates: {coarse_candidates}, refined windows: {evaluated_windows}"
-        )
-
-    def _find_best_match_single(
-        self,
-        text_b: str,
-        start_from_last_pos: bool = True,
-        timeout_limit: float | None = None,
-    ) -> tuple[str, float, int, float, dict[str, int]]:
-        """Single-chunk matching with coarse search and local refinement."""
-        start_time = time.time()
-        if timeout_limit is None:
-            timeout_limit = self.time_threshold
-
-        if timeout_limit <= 0:
-            return ("无匹配文本", 0.0, -1, 0.0, {})
-
-        if not text_b or not self.text_a:
-            return ("无匹配文本", 0.0, -1, time.time() - start_time, {})
-
-        text_b_length = len(text_b)
-        plan = self._build_window_plan(text_b_length)
-        candidate_lengths = self._build_length_candidates(plan)
-
-        best_match = ""
-        best_similarity = 0.0
-        best_position = -1
-        best_opened_start = -1
-        best_opened_end = -1
-        best_core_end = -1
-        evaluated_windows = 0
-        text_a_length = len(self.text_a)
-        search_start_pos = self.last_search_end_pos if start_from_last_pos else 0
-
-        coarse_starts, timed_out = self._collect_coarse_starts(
-            text_b=text_b,
-            search_start_pos=search_start_pos,
-            plan=plan,
-            start_time=start_time,
-            timeout_limit=timeout_limit,
-        )
-        if timed_out:
-            debug_info = self._build_single_debug(
-                text_b_length=text_b_length,
-                plan=plan,
-                coarse_candidates=0,
-                evaluated_windows=0,
-                candidate_lengths=len(candidate_lengths),
-            )
-            return ("无匹配文本", 0.0, -1, time.time() - start_time, debug_info)
-
-        if not coarse_starts:
-            debug_info = self._build_single_debug(
-                text_b_length=text_b_length,
-                plan=plan,
-                coarse_candidates=0,
-                evaluated_windows=0,
-                candidate_lengths=len(candidate_lengths),
-            )
-            return ("无匹配文本", 0.0, -1, time.time() - start_time, debug_info)
-
-        refine_step = max(1, plan.coarse_stride // 2)
-        max_refine_starts = max(120, len(coarse_starts) * 30)
-        refined_starts: set[int] = set()
-        stop_refine = False
-
-        for coarse_start in coarse_starts:
-            refine_start = max(search_start_pos, coarse_start - plan.refine_radius)
-            refine_end = min(text_a_length - 1, coarse_start + plan.refine_radius)
-            for window_start in range(refine_start, refine_end + 1, refine_step):
-                if len(refined_starts) >= max_refine_starts:
-                    stop_refine = True
-                    break
-                if window_start in refined_starts:
-                    continue
-                if text_a_length - window_start < plan.core_min_length:
-                    continue
-                if self._is_timeout(start_time, timeout_limit):
-                    debug_info = self._build_single_debug(
-                        text_b_length=text_b_length,
-                        plan=plan,
-                        coarse_candidates=len(coarse_starts),
-                        evaluated_windows=evaluated_windows,
-                        candidate_lengths=len(candidate_lengths),
-                    )
-                    return (
-                        "无匹配文本",
-                        0.0,
-                        -1,
-                        time.time() - start_time,
-                        debug_info,
-                    )
-
-                refined_starts.add(window_start)
-                for window_length in candidate_lengths:
-                    if text_a_length - window_start < window_length:
-                        continue
-                    current_window, current_last_char_index = self._make_window(
-                        window_start, window_length, plan.extra_length
-                    )
-                    core_end = min(text_a_length, window_start + window_length)
-                    opened_start = max(0, window_start - plan.extra_length)
-                    opened_end = min(text_a_length, core_end + plan.extra_length)
-                    similarity = self._calculate_similarity(
-                        text_b,
-                        current_window,
-                        best_similarity,
-                    )
-                    evaluated_windows += 1
-                    if similarity > best_similarity:
-                        best_similarity = similarity
-                        best_match = current_window
-                        best_position = current_last_char_index
-                        best_opened_start = opened_start
-                        best_opened_end = opened_end
-                        best_core_end = core_end
-
-                    if similarity >= 1.0:
-                        search_time = time.time() - start_time
-                        if (
-                            best_opened_start >= 0
-                            and best_opened_end > best_opened_start
-                        ):
-                            best_match, best_opened_start, best_opened_end = (
-                                self._recover_missing_edges(
-                                    text_b,
-                                    best_opened_start,
-                                    best_opened_end,
-                                )
-                            )
-                            best_position = best_opened_end - 1
-
-                        if best_core_end >= 0:
-                            self.last_search_end_pos = max(
-                                search_start_pos,
-                                best_core_end,
-                            )
-                        else:
-                            self.last_search_end_pos = best_position + 1
-
-                        debug_info = self._build_single_debug(
-                            text_b_length=text_b_length,
-                            plan=plan,
-                            coarse_candidates=len(coarse_starts),
-                            evaluated_windows=evaluated_windows,
-                            candidate_lengths=len(candidate_lengths),
-                        )
-                        return (
-                            best_match,
-                            best_similarity,
-                            best_position,
-                            search_time,
-                            debug_info,
-                        )
-            if stop_refine:
-                break
-
-        search_time = time.time() - start_time
-        debug_info = self._build_single_debug(
-            text_b_length=text_b_length,
-            plan=plan,
-            coarse_candidates=len(coarse_starts),
-            evaluated_windows=evaluated_windows,
-            candidate_lengths=len(candidate_lengths),
-        )
-        if best_similarity == 0.0:
-            return ("无匹配文本", 0.0, -1, search_time, debug_info)
-
-        if best_opened_start >= 0 and best_opened_end > best_opened_start:
-            best_match, best_opened_start, best_opened_end = (
-                self._recover_missing_edges(
-                    text_b,
-                    best_opened_start,
-                    best_opened_end,
-                )
-            )
-            best_position = best_opened_end - 1
-
-        if best_core_end >= 0:
-            self.last_search_end_pos = max(search_start_pos, best_core_end)
-        else:
-            self.last_search_end_pos = best_position + 1
-
-        return (best_match, best_similarity, best_position, search_time, debug_info)
-
-    def find_best_match(
-        self, text_b: str, start_from_last_pos: bool = True
-    ) -> tuple[str, float, int, float]:
-        """Find the best match from text_a for text_b."""
-        start_time = time.time()
-        self.last_match_debug = {}
-        if not text_b or not self.text_a:
-            return ("无匹配文本", 0.0, -1, time.time() - start_time)
-
-        chunk_size = self.chunk_size
-        if len(text_b) <= chunk_size:
-            match, similarity, position, search_time, debug_info = (
-                self._find_best_match_single(
-                    text_b,
-                    start_from_last_pos,
-                    self.time_threshold,
-                )
-            )
-            if debug_info:
-                self._store_last_debug([debug_info])
-            return (match, similarity, position, search_time)
-
-        text_b_chunks = [
-            text_b[i : i + chunk_size] for i in range(0, len(text_b), chunk_size)
-        ]
-        matched_chunks: list[str] = []
-        chunk_ranges: list[tuple[int, int]] = []
-        chunk_similarities: list[float] = []
-        chunk_debugs: list[dict[str, int]] = []
-        last_chunk_end_pos = -1
-
-        for chunk_index, chunk_text in enumerate(text_b_chunks):
-            elapsed = time.time() - start_time
-            remaining_time = self.time_threshold - elapsed
-            if remaining_time <= 0:
-                self._store_last_debug(chunk_debugs)
-                return ("无匹配文本", 0.0, -1, elapsed)
-
-            if chunk_index > 0:
-                # 小幅回退，避免上一段命中过深导致跨句跳过。
-                backtrack = max(4, len(chunk_text) // 8)
-                self.last_search_end_pos = max(0, self.last_search_end_pos - backtrack)
-
-            use_last_pos = start_from_last_pos if chunk_index == 0 else True
-            chunk_match, chunk_similarity, chunk_end_pos, _, debug_info = (
-                self._find_best_match_single(
-                    chunk_text,
-                    use_last_pos,
-                    remaining_time,
-                )
-            )
-            if debug_info:
-                chunk_debugs.append(debug_info)
-
-            if chunk_end_pos < 0 or chunk_similarity <= 0.0:
-                self._store_last_debug(chunk_debugs)
-                return ("无匹配文本", 0.0, -1, time.time() - start_time)
-
-            matched_chunks.append(chunk_match)
-            chunk_similarities.append(chunk_similarity)
-            chunk_start_pos = max(0, chunk_end_pos - len(chunk_match) + 1)
-            chunk_ranges.append((chunk_start_pos, chunk_end_pos + 1))
-            last_chunk_end_pos = chunk_end_pos
-
-        merged_match, merged_similarity, merged_end_pos = self._merge_chunk_matches(
-            text_b,
-            matched_chunks,
-            chunk_ranges,
-        )
-        final_similarity = max(
-            sum(chunk_similarities) / len(chunk_similarities),
-            merged_similarity,
-        )
-        final_end_pos = merged_end_pos if merged_end_pos >= 0 else last_chunk_end_pos
-
-        self._store_last_debug(chunk_debugs)
-        return (
-            merged_match,
-            final_similarity,
-            final_end_pos,
-            time.time() - start_time,
-        )
-
-
-class ClipboardMonitor(QObject):
-    """剪切板监听器（主线程定时轮询，避免跨线程访问 GUI 对象）."""
-
-    text_detected = Signal(str)
-
-    def __init__(self, monitor_interval=500, parent=None):
-        super().__init__(parent)
-        self.last_text = ""
-        self.monitor_interval = max(50, int(monitor_interval))  # 监听间隔（毫秒）
-        self.suppressed_text = ""
-        self.suppressed_until = 0.0
-        self.timer = QTimer(self)
-        self.timer.setInterval(self.monitor_interval)
-        self.timer.timeout.connect(self.poll_clipboard)
-
-    def start(self):
-        """开始监听."""
-        clipboard = QApplication.clipboard()
-        if clipboard is not None:
-            self.last_text = clipboard.text()
-        self.timer.start()
-
-    def poll_clipboard(self):
-        """轮询剪切板文本变化（自动监听所有外部复制）."""
+        self.chunk_size = chunk_size
+        self.window_width_scale = window_width_scale
+
+    def run(self) -> None:
+        """Compute the match and report back; never touch widgets in here."""
+        outcome: object
         try:
-            clipboard = QApplication.clipboard()
-            if clipboard is None:
-                return
+            outcome = run_match(
+                self.text_a,
+                self.text_b,
+                self.similarity_threshold,
+                self.time_threshold,
+                self.chunk_size,
+                self.window_width_scale,
+            )
+        except Exception as error:  # Re-raised on the GUI thread, so log it here
+            logger.exception("Match failed")
+            outcome = error
+        self.signals.finished.emit(outcome)
 
-            text = clipboard.text()
-            if text == self.last_text:
-                return
 
-            self.last_text = text
-            if not text:
-                return
-
-            if self._is_suppressed_text(text):
-                return
-
-            self.text_detected.emit(text)
-        except Exception as e:
-            print(f"Clipboard monitor error: {e}")
-
-    def _is_suppressed_text(self, text: str) -> bool:
-        """Ignore clipboard content that was copied by this app itself."""
-        now = time.monotonic()
-        if now > self.suppressed_until:
-            self.suppressed_text = ""
-            self.suppressed_until = 0.0
-            return False
-
-        if text != self.suppressed_text:
-            return False
-
-        # Suppression is single-use: consume once then clear.
-        self.suppressed_text = ""
-        self.suppressed_until = 0.0
-        return True
-
-    def set_clipboard_text(self, text: str, suppress_next_detect: bool = True) -> bool:
-        """Write clipboard text and optionally suppress the next self-induced detection."""
-        if not text:
-            return False
-
-        clipboard = QApplication.clipboard()
-        if clipboard is None:
-            return False
-
-        if suppress_next_detect:
-            window_seconds = max(1.0, self.monitor_interval / 1_000.0 + 0.2)
-            self.suppressed_text = text
-            self.suppressed_until = time.monotonic() + window_seconds
-
-        clipboard.setText(text)
-        self.last_text = text
-        return True
-
-    def stop(self):
-        """停止监听."""
-        self.timer.stop()
-        self.suppressed_text = ""
-        self.suppressed_until = 0.0
-
-    def set_monitor_interval(self, interval):
-        """设置监听间隔."""
-        self.monitor_interval = max(50, int(interval))
-        self.timer.setInterval(self.monitor_interval)
+def _build_spin_group(
+    label_text: str,
+    spinbox: QSpinBox,
+    suffix_text: str = "",
+) -> QWidget:
+    """Wrap a spin box with a leading label and an optional trailing suffix."""
+    group = QWidget()
+    group_layout = QHBoxLayout(group)
+    group_layout.setContentsMargins(0, 0, 0, 0)
+    group_layout.setSpacing(4)
+    group_layout.addWidget(QLabel(label_text))
+    group_layout.addWidget(spinbox)
+    if suffix_text:
+        group_layout.addWidget(QLabel(suffix_text))
+    return group
 
 
 class MainWindow(QMainWindow):
-    """主窗口."""
+    """Main window."""
 
-    def __init__(self):
+    def __init__(self) -> None:
         super().__init__()
         self.text_a_content = ""
-        self.similarity_threshold = 0.8
-        self.time_threshold = 20.0
-        self.chunk_size = 200
-        self.candidate_window_width_percent = 100
-        self.auto_paste_enabled = False
+        self.config = load_app_config()
+        matcher_config = self.config["matcher"]
+        self.similarity_threshold = matcher_config["similarity_threshold"]
+        self.time_threshold = matcher_config["time_threshold"]
+        self.chunk_size = matcher_config["chunk_size"]
+        self.candidate_window_width_percent = matcher_config[
+            "candidate_window_width_percent"
+        ]
+        self.auto_paste_enabled = self.config["ui"]["auto_paste_enabled"]
+        self.always_on_top_enabled = self.config["ui"]["always_on_top"]
 
-        # 初始化设置
+        # Initialize persistent settings
         self.settings = QSettings("Cotcher", "TextMatcher")
-        self.last_directory = self.settings.value("last_directory", "")
+        stored_directory = self.settings.value("last_directory", "")
+        self.last_directory = (
+            stored_directory if isinstance(stored_directory, str) else ""
+        )
         self.match_debounce_timer = QTimer(self)
         self.match_debounce_timer.setSingleShot(True)
-        self.match_debounce_timer.setInterval(500)
+        self.match_debounce_timer.setInterval(self.config["runtime"]["match_debounce"])
         self.match_debounce_timer.timeout.connect(self.delayed_match)
 
+        # One match at a time, off the GUI thread: a long text B used to freeze
+        # the window for seconds. A request arriving mid-run replaces the pending
+        # one, so a burst of edits costs a single extra pass instead of a backlog.
+        self.match_pool = QThreadPool(self)
+        self.match_pool.setMaxThreadCount(1)
+        self.match_signals = MatchSignals()
+        self.match_signals.finished.connect(self.on_match_finished)
+        self.match_task: MatchTask | None = None
+        self.match_in_flight = False
+        self.pending_text_b: str | None = None
+        self.shutting_down = False
+
+        # Policy lives in the controller: which of the status lines to show, when
+        # to highlight, when to copy and when to paste. It holds no state, so the
+        # two actions it needs are handed over per run.
+        self.match_controller = MatchController()
+
         self.init_ui()
+        self.apply_always_on_top(self.always_on_top_enabled)
         self.setup_clipboard_monitor()
 
-    def init_ui(self):
-        """初始化UI - 分区布局."""
+    def init_ui(self) -> None:
+        """Initialize the UI - sectioned layout."""
         self.setWindowTitle("Cotcher - Text Matcher")
-        self.setGeometry(100, 100, 500, 750)
-        self.setMinimumSize(380, 550)
+        window_config = self.config["window"]
+        self.setGeometry(
+            100,
+            100,
+            window_config["width"],
+            window_config["height"],
+        )
+        self.setMinimumSize(window_config["min_width"], window_config["min_height"])
         self.move_to_desktop_right()
 
-        # 创建中央部件
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
 
-        # 创建主布局
         main_layout = QVBoxLayout(central_widget)
         main_layout.setContentsMargins(8, 8, 8, 8)
         main_layout.setSpacing(8)
 
-        # 顶部区域：文件选择
+        # Top to bottom: file selection, parameters, content, status bar
+        self._build_file_section(main_layout)
+        self._build_parameter_section(main_layout)
+        self._build_content_section(main_layout)
+        self._build_status_bar(main_layout)
+
+    def _build_file_section(self, main_layout: QVBoxLayout) -> None:
+        """Top section: reference file selection."""
         file_layout = QHBoxLayout()
         file_layout.setSpacing(6)
         self.file_path_label = QLabel("Reference Text: No file selected")
@@ -1023,20 +247,10 @@ class MainWindow(QMainWindow):
         file_layout.addWidget(self.select_file_btn)
         main_layout.addLayout(file_layout)
 
-        # 参数区域：使用流式布局，在窄窗口自动换行
+    def _build_parameter_section(self, main_layout: QVBoxLayout) -> None:
+        """Parameter section: flow layout so it wraps in narrow windows."""
         params_widget = QWidget()
         params_layout = FlowLayout(params_widget, margin=0, hspacing=8, vspacing=6)
-
-        def build_spin_group(label_text, spinbox, suffix_text=""):
-            group = QWidget()
-            group_layout = QHBoxLayout(group)
-            group_layout.setContentsMargins(0, 0, 0, 0)
-            group_layout.setSpacing(4)
-            group_layout.addWidget(QLabel(label_text))
-            group_layout.addWidget(spinbox)
-            if suffix_text:
-                group_layout.addWidget(QLabel(suffix_text))
-            return group
 
         self.similarity_spinbox = QSpinBox()
         self.similarity_spinbox.setRange(1, 100)
@@ -1044,7 +258,7 @@ class MainWindow(QMainWindow):
         self.similarity_spinbox.valueChanged.connect(self.on_similarity_changed)
         self.similarity_spinbox.setFixedWidth(50)
         params_layout.addWidget(
-            build_spin_group("Similarity:", self.similarity_spinbox, suffix_text="%")
+            _build_spin_group("Similarity:", self.similarity_spinbox, suffix_text="%")
         )
 
         self.time_spinbox = QSpinBox()
@@ -1052,7 +266,7 @@ class MainWindow(QMainWindow):
         self.time_spinbox.setValue(int(self.time_threshold))
         self.time_spinbox.valueChanged.connect(self.on_time_changed)
         self.time_spinbox.setFixedWidth(50)
-        params_layout.addWidget(build_spin_group("Timeout:", self.time_spinbox))
+        params_layout.addWidget(_build_spin_group("Timeout:", self.time_spinbox))
 
         self.chunk_size_spinbox = QSpinBox()
         self.chunk_size_spinbox.setRange(50, 2_000)
@@ -1060,9 +274,9 @@ class MainWindow(QMainWindow):
         self.chunk_size_spinbox.setSingleStep(50)
         self.chunk_size_spinbox.valueChanged.connect(self.on_chunk_size_changed)
         self.chunk_size_spinbox.setFixedWidth(60)
-        params_layout.addWidget(build_spin_group("Chunk:", self.chunk_size_spinbox))
+        params_layout.addWidget(_build_spin_group("Chunk:", self.chunk_size_spinbox))
 
-        # 统一参数控件高度基准，保证同一行的水平中线对齐
+        # Give every parameter control the same height so a row shares one center line
         param_control_height = self.similarity_spinbox.sizeHint().height()
 
         window_width_widget = QWidget()
@@ -1081,7 +295,6 @@ class MainWindow(QMainWindow):
         )
         self.candidate_window_width_slider.setFixedWidth(120)
         self.candidate_window_width_slider.setFixedHeight(param_control_height)
-        self.candidate_window_width_spinbox = self.candidate_window_width_slider
         window_width_layout.addWidget(self.candidate_window_width_slider)
 
         self.candidate_window_width_value_label = QLabel(
@@ -1093,16 +306,25 @@ class MainWindow(QMainWindow):
         params_layout.addWidget(window_width_widget)
 
         self.always_on_top_checkbox = QCheckBox("Always on top")
-        self.always_on_top_checkbox.setChecked(True)
+        self.always_on_top_checkbox.setChecked(self.always_on_top_enabled)
         self.always_on_top_checkbox.stateChanged.connect(self.on_always_on_top_changed)
         params_layout.addWidget(self.always_on_top_checkbox)
         main_layout.addWidget(params_widget)
 
-        # 中部区域：可拖拽分割，上方输入，下方结果
+    def _build_content_section(self, main_layout: QVBoxLayout) -> None:
+        """Middle section: draggable splitter, input on top, result below."""
         content_splitter = QSplitter(Qt.Orientation.Vertical)
         content_splitter.setChildrenCollapsible(False)
 
-        # 上半部分：文本B输入
+        content_splitter.addWidget(self._build_input_pane())
+        content_splitter.addWidget(self._build_result_pane())
+
+        content_splitter.setStretchFactor(0, 1)
+        content_splitter.setStretchFactor(1, 1)
+        main_layout.addWidget(content_splitter, 1)
+
+    def _build_input_pane(self) -> QWidget:
+        """Upper half of the splitter: the text B input."""
         input_widget = QWidget()
         input_layout = QVBoxLayout(input_widget)
         input_layout.setContentsMargins(0, 0, 0, 0)
@@ -1130,9 +352,10 @@ class MainWindow(QMainWindow):
         self.match_button.clicked.connect(self.manual_match)
         input_action_layout.addWidget(self.match_button)
         input_layout.addLayout(input_action_layout)
-        content_splitter.addWidget(input_widget)
+        return input_widget
 
-        # 下半部分：结果显示
+    def _build_result_pane(self) -> QWidget:
+        """Lower half of the splitter: the result display."""
         result_widget = QWidget()
         result_layout = QVBoxLayout(result_widget)
         result_layout.setContentsMargins(0, 0, 0, 0)
@@ -1142,7 +365,7 @@ class MainWindow(QMainWindow):
         result_header_layout.addWidget(QLabel("Match Result:"))
         result_header_layout.addStretch()
         self.auto_paste_checkbox = QCheckBox("Auto paste")
-        self.auto_paste_checkbox.setChecked(False)
+        self.auto_paste_checkbox.setChecked(self.auto_paste_enabled)
         self.auto_paste_checkbox.stateChanged.connect(self.on_auto_paste_changed)
         result_header_layout.addWidget(self.auto_paste_checkbox)
         self.copy_button = QPushButton("Copy Result")
@@ -1157,13 +380,10 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         result_layout.addWidget(self.result_text_edit, 1)
-        content_splitter.addWidget(result_widget)
+        return result_widget
 
-        content_splitter.setStretchFactor(0, 1)
-        content_splitter.setStretchFactor(1, 1)
-        main_layout.addWidget(content_splitter, 1)
-
-        # 底部状态栏
+    def _build_status_bar(self, main_layout: QVBoxLayout) -> None:
+        """Bottom status bar."""
         status_bar_layout = QHBoxLayout()
         status_bar_layout.setContentsMargins(0, 0, 0, 0)
         status_bar_layout.setSpacing(8)
@@ -1182,14 +402,14 @@ class MainWindow(QMainWindow):
 
         main_layout.addLayout(status_bar_layout)
 
-    def move_to_desktop_right(self):
-        """Place initial window position on the right side of the desktop."""
+    def move_to_desktop_right(self) -> None:
+        """Place the initial window position on the right side of the desktop."""
         screen = QGuiApplication.primaryScreen()
         if screen is None:
             return
 
         available_rect = screen.availableGeometry()
-        right_margin = 24
+        right_margin = self.config["window"]["right_margin"]
         x = available_rect.right() - self.width() - right_margin
         y = available_rect.top() + max(
             0,
@@ -1197,8 +417,8 @@ class MainWindow(QMainWindow):
         )
         self.move(max(available_rect.left(), x), y)
 
-    def update_clipboard_state_label(self):
-        """Update clipboard monitor status indicator."""
+    def update_clipboard_state_label(self) -> None:
+        """Update the clipboard monitor status indicator."""
         if not hasattr(self, "clipboard_state_label"):
             return
 
@@ -1215,15 +435,17 @@ class MainWindow(QMainWindow):
         self.clipboard_state_label.setText("● Clipboard monitor stopped")
         self.clipboard_state_label.setStyleSheet("color: #6b7280; font-weight: 600;")
 
-    def setup_clipboard_monitor(self):
-        """设置剪切板监听（自动同步外部复制到 text_b）."""
-        self.clipboard_monitor = ClipboardMonitor(parent=self)
+    def setup_clipboard_monitor(self) -> None:
+        """Set up clipboard monitoring (syncs external copies into text B)."""
+        self.clipboard_monitor = ClipboardMonitor(
+            self.config["runtime"]["clipboard_poll_interval"], parent=self
+        )
         self.clipboard_monitor.text_detected.connect(self.on_clipboard_text)
         self.clipboard_monitor.start()
         self.update_clipboard_state_label()
 
-    def copy_text_c_to_clipboard(self, text_c: str):
-        """Copy result text and suppress self-copied clipboard feedback."""
+    def copy_text_c_to_clipboard(self, text_c: str) -> None:
+        """Copy the result text and suppress the self-copy echo from re-detection."""
         if not text_c:
             return
 
@@ -1238,13 +460,9 @@ class MainWindow(QMainWindow):
         if clipboard is not None:
             clipboard.setText(text_c)
 
-    def on_text_a_changed(self):
-        """文本A改变时的处理 - 现在通过文件加载."""
-        # 文本A现在只通过文件加载，不通过编辑区域
-
-    def select_file(self):
-        """选择文本文件."""
-        # 使用上一次的目录作为默认目录，如果没有则使用应用所在目录
+    def select_file(self) -> None:
+        """Select a text file."""
+        # Default to the last used directory, falling back to the application directory
         default_dir = (
             self.last_directory
             if self.last_directory
@@ -1258,20 +476,20 @@ class MainWindow(QMainWindow):
             "Text Files (*.txt);;Markdown Files (*.md)",
         )
         if file_path:
-            # 保存文件所在目录
+            # Remember the file's directory
             file_dir = os.path.dirname(file_path)
             self.last_directory = file_dir
             self.settings.setValue("last_directory", file_dir)
 
             self.load_file(file_path)
 
-    def load_file(self, file_path: str):
-        """加载指定路径的文本文件."""
+    def load_file(self, file_path: str) -> bool:
+        """Load the text file at the given path."""
         try:
             with open(file_path, encoding="utf-8") as f:
                 file_content = f.read()
             self.text_a_content = file_content
-            # 更新标签显示文件名而非完整路径
+            # Show the file name rather than the full path
             file_name = (
                 file_path.split("/")[-1]
                 if "/" in file_path
@@ -1280,99 +498,68 @@ class MainWindow(QMainWindow):
             self.file_path_label.setText(f"Reference Text: {file_name}")
             self.status_label.setText("Status: File loaded successfully")
             return True
-        except Exception as e:
+        except (OSError, UnicodeDecodeError) as e:
             QMessageBox.critical(self, "Error", f"Failed to read file: {e!s}")
             self.status_label.setText("Status: File load failed")
             return False
 
-    def on_text_b_changed(self):
-        """文本B改变时的处理."""
+    def on_text_b_changed(self) -> None:
+        """Handle a change to text B."""
         self.update_text_b_length()
-        # 防抖匹配，避免短时间内排队大量 singleShot 回调
+        # Debounce matching so a burst of edits does not queue up singleShot callbacks
         self.match_debounce_timer.start()
 
-    def update_text_b_length(self):
-        """更新text_b长度显示."""
+    def update_text_b_length(self) -> None:
+        """Update the text B length display."""
         text_b = self.text_b_edit.toPlainText()
         self.text_b_length_label.setText(f"Length: {len(text_b)}")
 
-    def on_similarity_changed(self, value):
-        """相似度阈值改变."""
+    def on_similarity_changed(self, value: int) -> None:
+        """The similarity threshold changed."""
         self.similarity_threshold = value / 100.0
 
-    def on_time_changed(self, value):
-        """时间阈值改变."""
+    def on_time_changed(self, value: int) -> None:
+        """The timeout threshold changed."""
         self.time_threshold = value
 
-    def on_chunk_size_changed(self, value):
+    def on_chunk_size_changed(self, value: int) -> None:
         self.chunk_size = value
 
-    def on_candidate_window_width_changed(self, value):
+    def on_candidate_window_width_changed(self, value: int) -> None:
         self.candidate_window_width_percent = value
         if hasattr(self, "candidate_window_width_value_label"):
             self.candidate_window_width_value_label.setText(f"{value}%")
 
-    def on_always_on_top_changed(self, state):
-        """保持最前状态改变."""
-        if state == 2:  # Qt.Checked
-            self.setWindowFlags(self.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+    def apply_always_on_top(self, enabled: bool) -> None:
+        """Apply the always-on-top window flag."""
+        flags = self.windowFlags()
+        if enabled:
+            self.setWindowFlags(flags | Qt.WindowType.WindowStaysOnTopHint)
         else:
-            self.setWindowFlags(
-                self.windowFlags() & ~Qt.WindowType.WindowStaysOnTopHint
-            )
-        self.show()  # 重新显示窗口以应用更改
+            self.setWindowFlags(flags & ~Qt.WindowType.WindowStaysOnTopHint)
 
-    def on_auto_paste_changed(self, state):
-        """自动粘贴开关改变."""
-        self.auto_paste_enabled = state == int(Qt.CheckState.Checked)
+    def on_always_on_top_changed(self, state: int) -> None:
+        """The always-on-top state changed."""
+        self.always_on_top_enabled = state == Qt.CheckState.Checked.value
+        self.apply_always_on_top(self.always_on_top_enabled)
+        self.show()  # Re-show the window to apply the change
 
-    def auto_paste_clipboard(self) -> bool:
-        """Trigger paste shortcut in the current active app."""
-        try:
-            if sys.platform == "darwin":
-                result = subprocess.run(
-                    [
-                        "/usr/bin/osascript",
-                        "-e",
-                        'tell application "System Events" to keystroke "v" '
-                        "using command down",
-                    ],
-                    capture_output=True,
-                    text=True,
-                )
-                return result.returncode == 0
+    def on_auto_paste_changed(self, state: int) -> None:
+        """The auto-paste toggle changed."""
+        self.auto_paste_enabled = state == Qt.CheckState.Checked.value
 
-            if sys.platform.startswith("win"):
-                # Avoid launching PowerShell; use Win32 key events directly.
-                import ctypes
-
-                vk_control = 0x11
-                vk_v = 0x56
-                keyeventf_keyup = 0x0002
-                user32 = ctypes.windll.user32
-                user32.keybd_event(vk_control, 0, 0, 0)
-                user32.keybd_event(vk_v, 0, 0, 0)
-                user32.keybd_event(vk_v, 0, keyeventf_keyup, 0)
-                user32.keybd_event(vk_control, 0, keyeventf_keyup, 0)
-                return True
-        except Exception as error:
-            print(f"Auto paste failed: {error!s}")
-            return False
-
-        return False
-
-    def on_clipboard_text(self, text):
-        """剪切板文本检测."""
+    def on_clipboard_text(self, text: str) -> None:
+        """Clipboard text detected."""
         self.text_b_edit.setPlainText(text)
 
-    def delayed_match(self):
-        """延迟匹配."""
+    def delayed_match(self) -> None:
+        """Debounced match."""
         text_b = self.text_b_edit.toPlainText().strip()
         if text_b and self.text_a_content:
             self.perform_match(text_b)
 
-    def manual_match(self):
-        """手动匹配."""
+    def manual_match(self) -> None:
+        """Manually triggered match."""
         text_b = self.text_b_edit.toPlainText().strip()
         if not text_b:
             QMessageBox.warning(self, "Warning", "Please enter text to match first!")
@@ -1386,117 +573,92 @@ class MainWindow(QMainWindow):
 
         self.perform_match(text_b)
 
-    def perform_match(self, text_b: str):
-        """执行匹配."""
+    def perform_match(self, text_b: str) -> None:
+        """Request a match, keeping only the newest request while one is running."""
+        if self.match_in_flight:
+            self.pending_text_b = text_b
+            return
+        self.start_match(text_b)
+
+    def start_match(self, text_b: str) -> None:
+        """Hand one match to the thread pool so the window stays responsive."""
+        self.match_in_flight = True
+        self.status_label.setText("Status: Matching...")
+        task = MatchTask(
+            self.match_signals,
+            self.text_a_content,
+            text_b,
+            self.similarity_threshold,
+            self.time_threshold,
+            self.chunk_size,
+            self.candidate_window_width_percent / 100.0,
+        )
+        # Keep the task referenced until the pool is done with it
+        self.match_task = task
+        self.match_pool.start(task)
+
+    def on_match_finished(self, outcome: object) -> None:
+        """Render a finished match; stale results are dropped for the newer one."""
+        self.match_in_flight = False
+        if self.shutting_down:
+            return
+
+        pending = self.pending_text_b
+        self.pending_text_b = None
+        if pending is not None:
+            # A newer text B arrived while this one ran; it supersedes the result
+            self.start_match(pending)
+            return
+
+        if not isinstance(outcome, MatchOutcome):
+            QMessageBox.critical(self, "Error", f"Matching failed:\n{outcome!s}")
+            self.status_label.setText("Status: Match failed")
+            return
+
+        self.apply_match_outcome(outcome)
+
+    def apply_match_outcome(self, outcome: MatchOutcome) -> None:
+        """Render what the controller decided; the controller drove the effects."""
         try:
-            # 创建匹配器
-            matcher = TextMatcher(
-                self.text_a_content,
+            presentation = self.match_controller.present(
+                outcome,
                 self.similarity_threshold,
-                self.time_threshold,
-                self.chunk_size,
-                self.candidate_window_width_percent / 100.0,
+                self.auto_paste_enabled,
+                copy_text=self.copy_text_c_to_clipboard,
+                paste=auto_paste,
             )
-
-            # 查找最佳匹配
-            best_match, similarity, _, search_time = matcher.find_best_match(text_b)
-            best_match = best_match.lstrip(" ")
-            window_report = matcher.get_last_window_report()
-
-            if similarity >= self.similarity_threshold:
-                # 显示结果
-                self.result_text_edit.setPlainText(best_match)
-                self.status_label.setText(
-                    f"Status: Match successful! Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
-                )
-
-                # 高亮相同部分
-                self.highlight_common_parts(text_b, best_match)
-
-                # text_c 不为空时自动复制（并抑制自复制回灌为下一次 text_b）
-                if best_match:
-                    self.copy_text_c_to_clipboard(best_match)
-                    if self.auto_paste_enabled:
-                        pasted = self.auto_paste_clipboard()
-                        if pasted:
-                            self.status_label.setText(
-                                "Status: Match successful! Auto-copied and "
-                                f"auto-pasted. Similarity: {similarity:.3f}, "
-                                f"Time: {search_time:.3f}s"
-                            )
-                        else:
-                            self.status_label.setText(
-                                "Status: Match successful! Auto-copied; "
-                                "auto-paste failed/unsupported. "
-                                f"Similarity: {similarity:.3f}, "
-                                f"Time: {search_time:.3f}s"
-                            )
-                    else:
-                        self.status_label.setText(
-                            "Status: Match successful! Auto-copied to clipboard. "
-                            f"Similarity: {similarity:.3f}, Time: {search_time:.3f}s"
-                        )
-
-            else:
-                self.result_text_edit.setPlainText(
-                    "No sufficiently similar match found"
-                )
-                self.status_label.setText(
-                    f"Status: No match found. Best similarity: {similarity:.3f}, Time: {search_time:.3f}s"
-                )
-
-            if window_report:
-                self.status_label.setText(
-                    f"{self.status_label.text()} | {window_report}"
-                )
-
-        except Exception as e:
-            QMessageBox.critical(self, "错误", f"匹配过程中出现错误:\n{e!s}")
+            self.result_text_edit.setPlainText(presentation.result_text)
+            if presentation.matched:
+                self.highlight_common_parts(outcome.text_b, outcome.match)
+            self.status_label.setText(presentation.status_text)
+        except Exception as error:  # GUI boundary guard keeps the UI alive
+            logger.exception("Failed to render the match result")
+            QMessageBox.critical(self, "Error", f"Matching failed:\n{error!s}")
             self.status_label.setText("Status: Match failed")
 
-    def is_word_boundary(self, text: str, start: int, end: int) -> bool:
-        """检查是否是单词边界."""
-        # 检查左边边界
-        left_ok = True
-        if start > 0:
-            char_before = text[start - 1]
-            # 如果左边是字母或数字，则不是完整单词
-            if re.match(r"[a-zA-Z0-9]", char_before):
-                left_ok = False
-
-        # 检查右边边界
-        right_ok = True
-        if end < len(text):
-            char_after = text[end]
-            # 如果右边是字母或数字，则不是完整单词
-            if re.match(r"[a-zA-Z0-9]", char_after):
-                right_ok = False
-
-        return left_ok and right_ok
-
-    def highlight_common_parts(self, text_b, text_c):
-        """高亮显示相同部分 - 高亮所有文本C和文本B相同的单词（不一定连续）."""
-        # 清除之前的高亮
+    def highlight_common_parts(self, text_b: str, text_c: str) -> None:
+        """Highlight every word text C and text B have in common, contiguous or not."""
+        # Clear the previous highlight
         cursor = self.result_text_edit.textCursor()
         cursor.select(QTextCursor.SelectionType.Document)
         normal_format = QTextCharFormat()
         cursor.setCharFormat(normal_format)
 
-        # 设置红色高亮格式
+        # Set up the red highlight format
         format_red = QTextCharFormat()
         format_red.setForeground(QColor("red"))
         format_red.setFontWeight(QFont.Weight.Bold)
 
-        # 英文模式：仅提取英文单词（支持 don't 这种缩写）
+        # English mode: ASCII words only (contractions such as don't are supported)
         b_words = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text_b)
 
-        # 去重并过滤过短 token
+        # Deduplicate and drop tokens that are too short
         b_words = sorted({word for word in b_words if len(word) > 1})
 
-        # 在文本C中查找所有匹配的单词
+        # Look up every matching word in text C
         text_c_lower = text_c.lower()
 
-        # 高亮所有匹配的单词
+        # Highlight every matching word
         for word in b_words:
             word_lower = word.lower()
             start_pos = 0
@@ -1505,9 +667,9 @@ class MainWindow(QMainWindow):
                 if start_pos == -1:
                     break
 
-                # 检查是否是完整单词边界
-                if self.is_word_boundary(text_c, start_pos, start_pos + len(word)):
-                    # 高亮这个单词
+                # Check for whole-word boundaries
+                if is_word_boundary(text_c, start_pos, start_pos + len(word)):
+                    # Highlight this word
                     cursor.setPosition(start_pos)
                     cursor.movePosition(
                         QTextCursor.MoveOperation.Right,
@@ -1516,11 +678,11 @@ class MainWindow(QMainWindow):
                     )
                     cursor.setCharFormat(format_red)
 
-                # 继续查找下一个匹配
+                # Keep looking for the next match
                 start_pos += 1
 
-    def manual_copy_text_c(self):
-        """手动复制文本C到剪切板."""
+    def manual_copy_text_c(self) -> None:
+        """Copy text C to the clipboard manually."""
         text_c = self.result_text_edit.toPlainText()
         if text_c:
             self.copy_text_c_to_clipboard(text_c)
@@ -1528,25 +690,28 @@ class MainWindow(QMainWindow):
         else:
             QMessageBox.warning(self, "Warning", "There is no content to copy!")
 
-    def closeEvent(self, event):
-        """关闭事件."""
-        # 停止剪切板监听
+    def closeEvent(self, event: QCloseEvent) -> None:
+        """Close event."""
+        # Stop the clipboard monitor
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.stop()
+
+        # Detach the result slot and drain the pool before the widgets go away.
+        # A run in flight blocks here, but only for as long as its own timeout,
+        # which is what the frozen window used to cost anyway.
+        self.shutting_down = True
+        self.match_signals.finished.disconnect()
+        self.match_pool.clear()
+        self.match_pool.waitForDone()
         event.accept()
 
 
-def resolve_asset_path(relative_path: str) -> str:
-    """Resolve asset path in both source and PyInstaller onefile mode."""
-    base_dir = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(base_dir, relative_path)
-
-
-def main():
-    """主函数."""
+def main() -> None:
+    """Entry point."""
+    configure_logging()
     app = QApplication(sys.argv)
 
-    # 设置应用样式
+    # Set the application style
     app.setStyle("Fusion")
 
     icon_path = resolve_asset_path(os.path.join("assets", "icon.svg"))
@@ -1555,7 +720,7 @@ def main():
         if not app_icon.isNull():
             app.setWindowIcon(app_icon)
 
-    # 创建并显示主窗口
+    # Create and show the main window
     window = MainWindow()
     window.show()
 

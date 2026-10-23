@@ -7,7 +7,6 @@ __pycache__/
 .ruff_cache
 .venv/
 *.lock
-# uv.lock is tracked on purpose: CI installs with --locked to stay reproducible
 !uv.lock
 *.log
 *.pyc
@@ -16,9 +15,6 @@ __pycache__/
 *.so
 *.swo
 *.swp
-*.txt
-# manual test fixtures are tracked on purpose
-!tests/fixtures/*.txt
 
 *.app/
 *.dmg
@@ -29,10 +25,6 @@ __pycache__/
 
 build/
 dist/
-logs/
-docs/*
-# technical.md is published with the README; everything else in docs/ stays local
-!docs/technical.md
 env/
+logs/
 venv/
-main_dist/

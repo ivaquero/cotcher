@@ -1,7 +1,6 @@
 .DS_Store
 Thumbs.db
 
-.vscode/
 .workbuddy/
 __pycache__/
 .python-version

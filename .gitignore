@@ -18,6 +18,8 @@ __pycache__/
 *.swo
 *.swp
 *.txt
+# manual test fixtures are tracked on purpose
+!tests/*.txt
 
 *.app/
 *.dmg
@@ -28,7 +30,9 @@ __pycache__/
 
 build/
 dist/
-docs/
+docs/*
+# technical.md is published with the README; everything else in docs/ stays local
+!docs/technical.md
 env/
 venv/
 main_dist/

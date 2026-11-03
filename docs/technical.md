@@ -24,9 +24,6 @@ responsibility modules plus `config` / `paths`; `controller` depends only on `ma
 data types; `clipboard` and `paste` take only the logger name from `config`; `matcher`,
 `layout`, and `paste` import nothing from this project.
 
-Public names that were split out are still re-exported by `main` (see its `__all__`), so
-`from main import TextMatcher` keeps working.
-
 All modules stay at the repository root and never move into a subpackage:
 `resolve_asset_path` resolves against the directory holding `paths.py` (replaced by
 `sys._MEIPASS` when frozen), so moving `paths.py` into a subpackage breaks **source runs**
@@ -43,14 +40,19 @@ cotcher/
 ├── paste.py                       # Paste-key injection, branched per platform: auto_paste()
 ├── layout.py                      # Flow layout for the parameter row: FlowLayout
 ├── config.py                      # Config layer: built-in defaults, config.toml reading and clamping
+├── params.py                      # Matcher tuning loader: reads config/defaults.toml, merges the override, no Qt
 ├── paths.py                       # Resource path resolution, source runs and onefile builds alike
 ├── config.toml                    # External source of startup defaults, shipped with the package
+├── config/                        # Matcher tuning TOML, shipped with the package
+│   ├── defaults.toml              # Baseline tuning constants (DEFAULT_PARAMS is loaded from here)
+│   └── matcher_params.toml        # Editable override merged on top of defaults.toml (ships empty)
 ├── tests/
 │   ├── __init__.py                # Package marker so unittest discovery recurses into tests/
 │   ├── fixtures/
 │   │   ├── reference.txt          # Manual GUI run: reference text A
 │   │   └── input.txt              # Manual GUI run: text B, about 85 % of text A
 │   ├── test_config.py             # Config layer regression tests, standard library only
+│   ├── test_params.py             # Matcher tuning loader: TOML overrides, per-key fallback, frozen lookup
 │   ├── test_clipboard.py          # Self-copy suppression state machine, no QApplication needed
 │   ├── test_matcher.py            # Chunked matching regression tests, algorithm layer only
 │   ├── test_controller.py         # Result decisions and wording branches, policy layer only
@@ -197,6 +199,12 @@ shortcut into the active window:
 | macOS | `osascript` makes System Events send Cmd+V |
 | Linux | unsupported; the status bar reports auto-paste failed/unsupported |
 
+Auto paste is suppressed whenever Cotcher itself is the active window — a match
+triggered by typing in the input pane or clicking Match Now would otherwise paste the
+result back into its own read-only pane. Only the clipboard-monitor path, which leaves
+focus in the external application, actually injects the shortcut; the other paths still
+copy the result and report "Auto-copied to clipboard".
+
 ## 6. UI internals
 
 The window opens at 500 × 750 (minimum 380 × 550), docked to the right screen edge and
@@ -292,6 +300,36 @@ reader must exclude `bool` before accepting an integer.
 `config.toml` and `DEFAULT_APP_CONFIG` in `config.py` are two parallel sources of defaults
 that must stay in sync — a test asserts they are equal.
 
+### 7.1 Matcher tuning files
+
+The algorithm's numeric knobs (window ratios, strides, gates, weights, punctuation sets
+and so on) used to sit as module-level constants at the top of `matcher.py`. They now
+live as two TOML files in **`config/`**, surfaced through `params.py`, which re-exports
+every value under the same UPPER_CASE names so `matcher.py` and its callers stay
+unchanged:
+
+- `config/defaults.toml` — the **baseline** the loader reads to build `DEFAULT_PARAMS`.
+  There is no inline copy of these numbers in Python any more, so this file is treated
+  as mandatory infrastructure: if it is missing or malformed, `params.py` logs the
+  failure and raises at import rather than let the app match on an incomplete set of
+  numbers. A build that forgot to bundle it must fail loudly.
+- `config/matcher_params.toml` — the **override** merged on top of the baseline. It
+  ships empty (no overrides). To tune a knob, add only that section and key here; the
+  baseline is the reference for what is valid.
+
+The override is looked up the same way `config.toml` is: under a frozen build the copy in
+`<exe>/config/` wins (so a released app can be re-tuned without a rebuild), otherwise the
+bundled copy under `_MEIPASS/config/`, and from source the repository's `config/`. If the
+override is missing, malformed, or a value has the wrong type, that key falls back to the
+baseline value and the rejection is logged to `cotcher.log`; the override never raises.
+
+The merge is deliberately strict: an override is accepted only where it has the same shape
+as the baseline, `bool` never substitutes for `int` or `float`, an integer is promoted to
+`float` when the baseline value is `float`, and single-character list values (the
+apostrophe forms) reject empty or multi-character entries. `tests/test_params.py` locks
+these behaviours in, asserts `config/defaults.toml` is the source of `DEFAULT_PARAMS`, and
+asserts the shipped override introduces no unknown keys.
+
 ## 8. Logging
 
 Diagnostics go to `cotcher.log` next to the executable, or to `logs/cotcher.log` when
@@ -344,7 +382,9 @@ python -m PyInstaller main.py \
     --name=cotcher --windowed --onefile --clean --noconfirm \
     --strip --optimize=2 --noupx \
     --add-data=assets/icon.svg:assets \
-    --add-data=config.toml:.
+    --add-data=config.toml:. \
+    --add-data=config/defaults.toml:config \
+    --add-data=config/matcher_params.toml:config
 ```
 
 `--add-data` uses `;` on Windows and `:` elsewhere. macOS additionally gets
@@ -427,6 +467,12 @@ python -m unittest tests.test_controller
 - `tests/test_config.py` covers defaults, range clamps, type fallbacks, log output, and the
   `config.toml` / `cotcher.log` lookup order (next to the executable → `_MEIPASS` →
   built-in defaults)
+- `tests/test_params.py` covers the matcher tuning loader: `config/defaults.toml` is the
+  source of `DEFAULT_PARAMS` and its loader raises when the baseline file is missing or
+  malformed; the `config/matcher_params.toml` override merges per key,
+  whole-file / per-section / per-key fallbacks reach the baseline, `bool` cannot substitute
+  for a numeric key, `int` is promoted when the baseline is `float`, the shipped override
+  introduces no unknown keys, and the frozen lookup prefers the copy under `<exe>/config/`
 - `tests/test_clipboard.py` covers the self-copy suppression state machine (single
   consumption, clearing on timeout, staying armed on a content mismatch) and the
   poll-interval floor; `ClipboardMonitor` constructs without a `QApplication`, so this

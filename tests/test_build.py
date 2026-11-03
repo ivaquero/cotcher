@@ -42,8 +42,9 @@ class TemporaryDistTestCase(unittest.TestCase):
         self.dist = self.temp_dir / "dist"
 
     def without(self, name: str):
-        """Patch os.environ with ``name`` removed."""
-        return mock.patch.dict(os.environ, {}, clear=False)
+        """Patch os.environ with ``name`` removed for the duration of the context."""
+        env = {key: value for key, value in os.environ.items() if key != name}
+        return mock.patch.dict(os.environ, env, clear=True)
 
 
 class EnvFlagTests(unittest.TestCase):
@@ -224,6 +225,8 @@ class RepositoryAnchorTests(unittest.TestCase):
     def test_every_derived_path_exists(self):
         for path in (
             build.APP_CONFIG_PATH,
+            build.MATCHER_PARAMS_PATH,
+            build.MATCHER_DEFAULTS_PATH,
             build.MACOS_SVG_ICON_PATH,
             build.MACOS_ICNS_ICON_PATH,
             build.WINDOWS_ICO_ICON_PATH,

@@ -3,14 +3,64 @@
 This is the algorithm layer and it imports no Qt: it takes plain strings and
 returns plain strings and numbers, so it can be tested and evolved without an
 application object or an event loop.
+
+Every numeric knob the heuristic reads lives in the ``config/`` TOML files
+(baseline ``defaults.toml`` plus the optional ``matcher_params.toml`` override)
+and is surfaced here through :mod:`params`, so a tuning session edits those
+files rather than this one. See :mod:`params` for how the override is merged and
+how a missing or malformed override falls back to :data:`params.DEFAULT_PARAMS`.
 """
 
 import heapq
+import re
 import time
 from dataclasses import dataclass
-from typing import TypedDict
+from typing import Protocol, TypedDict
 
 from rapidfuzz import fuzz
+
+from params import (
+    APOSTROPHE_CHARS,
+    CHUNK_BACKTRACK_DIVISOR,
+    CHUNK_BACKTRACK_MIN,
+    COARSE_CANDIDATES_PER_CORE,
+    COARSE_MAX_CANDIDATES,
+    COARSE_MIN_CANDIDATES,
+    COARSE_SPAN_MULTIPLIER,
+    COARSE_STRIDE_DIVISOR,
+    CONTEXT_EXTENSION_MIN,
+    CONTEXT_EXTENSION_RATIO,
+    CONTEXT_EXTENSION_SIDES,
+    EDGE_SCAN_MAX,
+    EXACT_LENGTH_ENUMERATION_SPAN,
+    LENGTH_STEP_DIVISOR,
+    MERGE_CONTIGUOUS_OVERRIDE,
+    MERGE_CONTIGUOUS_SLACK,
+    MERGE_LENGTH_TOLERANCE_DIVISOR,
+    MERGE_LENGTH_TOLERANCE_MIN,
+    MERGE_WEIGHTS,
+    PERCENT_SCALE,
+    PERFECT_SIMILARITY,
+    PUNCT_SCAN_MAX,
+    RECOVERY_EXPAND_RATIO,
+    RECOVERY_MIN_EXPAND,
+    RECOVERY_SCORE_TOLERANCE,
+    REFINE_GATE_ABSOLUTE_MIN,
+    REFINE_GATE_BEST_SLACK,
+    REFINE_GATE_THRESHOLD_SLACK,
+    REFINE_MIN_RADIUS,
+    REFINE_MIN_STARTS,
+    REFINE_RADIUS_FACTOR,
+    REFINE_STARTS_PER_COARSE,
+    REFINE_STEP_DIVISOR,
+    REFINE_WEIGHTS,
+    TRAILING_PUNCTUATION,
+    WINDOW_BASE_MAX_RATIO,
+    WINDOW_BASE_MIN_RATIO,
+    WINDOW_MIN_RATIO_FLOOR,
+    WINDOW_MIN_RATIO_SPAN,
+    WINDOW_MIN_SCALE,
+)
 
 
 @dataclass(frozen=True)
@@ -84,21 +134,82 @@ class MatchResult:
         return cls(text="", similarity=0.0, end_index=-1, elapsed=elapsed)
 
 
-def is_ascii_word_char(char: str) -> bool:
-    """Treat only ASCII letters, digits and underscores as word characters.
+class Tokenizer(Protocol):
+    """The "what counts as a word" policy shared by the matcher and the UI.
 
-    Shared by the matcher's token walk and the highlighter's whole-word check so
-    the two agree on where a word starts and ends: an underscore joins a token
-    instead of separating it.
+    Every language-specific tokenising decision lives behind this interface, so
+    ``TextMatcher``'s tokenizer is the single seam a non-ASCII or CJK
+    implementation would plug into instead of editing predicates in two places.
     """
-    return char.isascii() and (char.isalnum() or char == "_")
+
+    def is_word_char(self, char: str) -> bool: ...
+
+    def is_apostrophe(self, char: str) -> bool: ...
+
+    def is_trailing_punctuation(self, char: str) -> bool: ...
+
+    def is_boundary(self, text: str, start: int, end: int) -> bool: ...
+
+    def extract_tokens(self, text: str) -> list[str]: ...
+
+
+class EnglishTokenizer:
+    """ASCII letters, digits and underscores form tokens; contractions stay whole."""
+
+    _TOKEN_PATTERN = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
+
+    def is_word_char(self, char: str) -> bool:
+        """Treat only ASCII letters, digits and underscores as word characters."""
+        return char.isascii() and (char.isalnum() or char == "_")
+
+    def is_apostrophe(self, char: str) -> bool:
+        """Apostrophes used in English contractions."""
+        return char in APOSTROPHE_CHARS
+
+    def is_trailing_punctuation(self, char: str) -> bool:
+        """Punctuation that should stay attached to the end of a matched span."""
+        return char in TRAILING_PUNCTUATION
+
+    def is_boundary(self, text: str, start: int, end: int) -> bool:
+        """Whether the range starts and ends on word boundaries."""
+        left_ok = start <= 0 or not self.is_word_char(text[start - 1])
+        right_ok = end >= len(text) or not self.is_word_char(text[end])
+        return left_ok and right_ok
+
+    def extract_tokens(self, text: str) -> list[str]:
+        """Return every ASCII word token, contractions kept intact."""
+        return self._TOKEN_PATTERN.findall(text)
+
+
+# The default policy; TextMatcher uses it unless another tokenizer is injected.
+ENGLISH_TOKENIZER = EnglishTokenizer()
+
+
+def is_ascii_word_char(char: str) -> bool:
+    """Whole-word test against the default tokenizer (kept for existing callers)."""
+    return ENGLISH_TOKENIZER.is_word_char(char)
 
 
 def is_word_boundary(text: str, start: int, end: int) -> bool:
-    """Whether the range starts and ends on word boundaries."""
-    left_ok = start <= 0 or not is_ascii_word_char(text[start - 1])
-    right_ok = end >= len(text) or not is_ascii_word_char(text[end])
-    return left_ok and right_ok
+    """Whether the range starts and ends on word boundaries.
+
+    Shared by the matcher's token walk and the highlighter so the two agree on
+    where a word starts and ends: an underscore joins a token, it does not split
+    one.
+    """
+    return ENGLISH_TOKENIZER.is_boundary(text, start, end)
+
+
+def extract_highlight_tokens(text: str) -> list[str]:
+    """Sorted, de-duplicated tokens eligible for highlighting in the result pane.
+
+    Uses the default tokenizer and drops single-character tokens. This lives in
+    the algorithm layer so the word definition has one home and the GUI never
+    carries its own copy of the token regex.
+    """
+    return sorted(
+        {token for token in ENGLISH_TOKENIZER.extract_tokens(text) if len(token) > 1}
+    )
 
 
 @dataclass
@@ -124,42 +235,52 @@ class TextMatcher:
         time_threshold: float,
         chunk_size: int,
         candidate_window_width_scale: float = 1.0,
+        tokenizer: Tokenizer = ENGLISH_TOKENIZER,
     ) -> None:
         self.text_a = text_a
         self.similarity_threshold = similarity_threshold
         self.time_threshold = time_threshold
         self.chunk_size = max(1, int(chunk_size))
         self.candidate_window_width_scale = max(
-            0.2, float(candidate_window_width_scale)
+            WINDOW_MIN_SCALE, float(candidate_window_width_scale)
         )
+        self.tokenizer = tokenizer
         self.last_search_end_pos = 0
         self.last_match_debug: WindowDebug | None = None
 
     def _build_window_plan(self, text_b_length: int) -> WindowPlan:
         """Compute the window length ranges before and after context expansion."""
-        base_min_ratio = 0.90
-        base_max_ratio = 1.35
+        base_min_ratio = WINDOW_BASE_MIN_RATIO
+        base_max_ratio = WINDOW_BASE_MAX_RATIO
         center_ratio = (base_min_ratio + base_max_ratio) / 2.0
         half_width = (
             (base_max_ratio - base_min_ratio) / 2.0 * self.candidate_window_width_scale
         )
-        min_ratio = max(0.55, center_ratio - half_width)
-        max_ratio = max(min_ratio + 0.05, center_ratio + half_width)
+        min_ratio = max(WINDOW_MIN_RATIO_FLOOR, center_ratio - half_width)
+        max_ratio = max(min_ratio + WINDOW_MIN_RATIO_SPAN, center_ratio + half_width)
 
         core_min = max(1, int(text_b_length * min_ratio))
         core_max = max(core_min, int(text_b_length * max_ratio))
         core_mid = max(core_min, min(core_max, text_b_length))
 
         # Widen the context so a match is less likely to be clipped at either end.
-        extra_length = max(4, int(text_b_length * 0.08))
+        extra_length = max(
+            CONTEXT_EXTENSION_MIN, int(text_b_length * CONTEXT_EXTENSION_RATIO)
+        )
         text_a_length = len(self.text_a)
-        opened_min = min(text_a_length, core_min + extra_length * 2)
-        opened_mid = min(text_a_length, core_mid + extra_length * 2)
-        opened_max = min(text_a_length, core_max + extra_length * 2)
+        opened_min = min(
+            text_a_length, core_min + extra_length * CONTEXT_EXTENSION_SIDES
+        )
+        opened_mid = min(
+            text_a_length, core_mid + extra_length * CONTEXT_EXTENSION_SIDES
+        )
+        opened_max = min(
+            text_a_length, core_max + extra_length * CONTEXT_EXTENSION_SIDES
+        )
 
-        coarse_stride = max(1, core_mid // 6)
-        refine_radius = max(2, coarse_stride * 3)
-        length_step = max(1, (core_max - core_min) // 8)
+        coarse_stride = max(1, core_mid // COARSE_STRIDE_DIVISOR)
+        refine_radius = max(REFINE_MIN_RADIUS, coarse_stride * REFINE_RADIUS_FACTOR)
+        length_step = max(1, (core_max - core_min) // LENGTH_STEP_DIVISOR)
 
         return WindowPlan(
             core_min_length=core_min,
@@ -188,7 +309,7 @@ class TextMatcher:
 
     def _build_length_candidates(self, plan: WindowPlan) -> list[int]:
         range_size = plan.core_max_length - plan.core_min_length
-        if range_size <= 14:
+        if range_size <= EXACT_LENGTH_ENUMERATION_SPAN:
             return list(range(plan.core_min_length, plan.core_max_length + 1))
 
         candidates: set[int] = {
@@ -217,7 +338,15 @@ class TextMatcher:
             return [], False
 
         max_candidates = min(
-            48, max(10, text_a_length // max(80, plan.core_mid_length * 2))
+            COARSE_MAX_CANDIDATES,
+            max(
+                COARSE_MIN_CANDIDATES,
+                text_a_length
+                // max(
+                    COARSE_SPAN_MULTIPLIER,
+                    plan.core_mid_length * COARSE_CANDIDATES_PER_CORE,
+                ),
+            ),
         )
         candidate_heap: list[tuple[float, int]] = []
         forced_starts = {
@@ -261,53 +390,46 @@ class TextMatcher:
     ) -> float:
         weighted_score = fuzz.WRatio(text_b, window_text)
         floor_score = max(
-            best_similarity * 100.0 - 10.0,
-            self.similarity_threshold * 100.0 - 20.0,
-            30.0,
+            best_similarity * PERCENT_SCALE - REFINE_GATE_BEST_SLACK,
+            self.similarity_threshold * PERCENT_SCALE - REFINE_GATE_THRESHOLD_SLACK,
+            REFINE_GATE_ABSOLUTE_MIN,
         )
         if weighted_score < floor_score:
-            return weighted_score / 100.0
+            return weighted_score / PERCENT_SCALE
 
         ratio_score = fuzz.ratio(text_b, window_text)
         partial_score = fuzz.partial_ratio(text_b, window_text)
         return (
-            ratio_score * 0.50 + weighted_score * 0.35 + partial_score * 0.15
-        ) / 100.0
-
-    @staticmethod
-    def _is_ascii_apostrophe(char: str) -> bool:
-        """Apostrophes used in English contractions."""
-        return char in {"'", "’"}
+            ratio_score * REFINE_WEIGHTS.ratio
+            + weighted_score * REFINE_WEIGHTS.weighted
+            + partial_score * REFINE_WEIGHTS.partial
+        ) / PERCENT_SCALE
 
     def _is_token_join(self, left_index: int, right_index: int) -> bool:
-        """Whether two adjacent characters belong to the same English token."""
+        """Whether two adjacent characters belong to the same token."""
         text_len = len(self.text_a)
         if left_index < 0 or right_index >= text_len:
             return False
 
+        tokenizer = self.tokenizer
         left_char = self.text_a[left_index]
         right_char = self.text_a[right_index]
 
-        if is_ascii_word_char(left_char) and is_ascii_word_char(right_char):
+        if tokenizer.is_word_char(left_char) and tokenizer.is_word_char(right_char):
             return True
 
-        # Keep contractions intact: it|'s, don|'t, I|'m.
-        if self._is_ascii_apostrophe(left_char) and is_ascii_word_char(right_char):
+        # Keep contractions intact: it|’s, don|’t, I|’m.
+        if tokenizer.is_apostrophe(left_char) and tokenizer.is_word_char(right_char):
             left_prev = self.text_a[left_index - 1] if left_index - 1 >= 0 else ""
-            return is_ascii_word_char(left_prev)
+            return tokenizer.is_word_char(left_prev)
 
-        if self._is_ascii_apostrophe(right_char) and is_ascii_word_char(left_char):
+        if tokenizer.is_apostrophe(right_char) and tokenizer.is_word_char(left_char):
             right_next = (
                 self.text_a[right_index + 1] if right_index + 1 < text_len else ""
             )
-            return is_ascii_word_char(right_next)
+            return tokenizer.is_word_char(right_next)
 
         return False
-
-    @staticmethod
-    def _is_trailing_punctuation_char(char: str) -> bool:
-        """Punctuation characters that should stay attached to the sentence ending."""
-        return char in '.,!?;:)]}"'
 
     def _extend_trailing_punctuation(self, start: int, end: int) -> int:
         """Include punctuation that directly follows the end of the matched span."""
@@ -315,19 +437,20 @@ class TextMatcher:
         if end <= start or end >= text_len:
             return end
 
+        tokenizer = self.tokenizer
         prev_char = self.text_a[end - 1]
         if not (
-            is_ascii_word_char(prev_char)
-            or self._is_trailing_punctuation_char(prev_char)
+            tokenizer.is_word_char(prev_char)
+            or tokenizer.is_trailing_punctuation(prev_char)
         ):
             return end
 
         current = end
-        max_scan = 8
+        max_scan = PUNCT_SCAN_MAX
         scanned = 0
         while current < text_len and scanned < max_scan:
             char = self.text_a[current]
-            if self._is_trailing_punctuation_char(char):
+            if tokenizer.is_trailing_punctuation(char):
                 current += 1
                 scanned += 1
                 continue
@@ -336,12 +459,12 @@ class TextMatcher:
         return current
 
     def _snap_to_word_boundaries(self, start: int, end: int) -> tuple[int, int]:
-        """Expand the range so that no ASCII word is cut at either boundary."""
+        """Expand the range so that no word is cut at either boundary."""
         text_len = len(self.text_a)
         start = max(0, min(start, text_len))
         end = max(start, min(end, text_len))
 
-        max_scan = 64
+        max_scan = EDGE_SCAN_MAX
         left_scan = 0
         while (
             start > 0
@@ -394,7 +517,7 @@ class TextMatcher:
         candidate_start = aligned_start - src_start
         candidate_end = aligned_end + (len(text_b) - src_end)
 
-        max_expand = max(10, int(len(text_b) * 0.45))
+        max_expand = max(RECOVERY_MIN_EXPAND, int(len(text_b) * RECOVERY_EXPAND_RATIO))
         candidate_start = max(match_start - max_expand, candidate_start)
         candidate_end = min(match_end + max_expand, candidate_end)
         candidate_start = max(0, candidate_start)
@@ -421,8 +544,8 @@ class TextMatcher:
         candidate_weighted = fuzz.WRatio(text_b, candidate_text)
 
         if (
-            candidate_ratio + 1.0 < base_ratio
-            and candidate_weighted + 1.0 < base_weighted
+            candidate_ratio + RECOVERY_SCORE_TOLERANCE < base_ratio
+            and candidate_weighted + RECOVERY_SCORE_TOLERANCE < base_weighted
         ):
             return (original_text, match_start, match_end)
 
@@ -437,8 +560,10 @@ class TextMatcher:
         weighted_score = fuzz.WRatio(text_b, candidate_text)
         partial_score = fuzz.partial_ratio(text_b, candidate_text)
         return (
-            ratio_score * 0.55 + weighted_score * 0.35 + partial_score * 0.10
-        ) / 100.0
+            ratio_score * MERGE_WEIGHTS.ratio
+            + weighted_score * MERGE_WEIGHTS.weighted
+            + partial_score * MERGE_WEIGHTS.partial
+        ) / PERCENT_SCALE
 
     def _merge_chunk_matches(
         self,
@@ -473,13 +598,17 @@ class TextMatcher:
 
         concat_gap = abs(len(concat_match) - len(text_b))
         contiguous_gap = abs(len(contiguous_match) - len(text_b))
-        length_tolerance = max(6, len(text_b) // 25)
+        length_tolerance = max(
+            MERGE_LENGTH_TOLERANCE_MIN, len(text_b) // MERGE_LENGTH_TOLERANCE_DIVISOR
+        )
         prefer_contiguous = (
-            contiguous_score >= concat_score - 0.015
+            contiguous_score >= concat_score - MERGE_CONTIGUOUS_SLACK
             and contiguous_gap <= concat_gap + length_tolerance
         )
 
-        if prefer_contiguous or contiguous_score > concat_score + 0.01:
+        if prefer_contiguous or (
+            contiguous_score > concat_score + MERGE_CONTIGUOUS_OVERRIDE
+        ):
             return (contiguous_match, contiguous_score, contiguous_last_pos)
 
         return (concat_match, concat_score, concat_end)
@@ -682,8 +811,10 @@ class TextMatcher:
     ) -> tuple[_WindowSearch, bool]:
         """Refine around every coarse start, reporting a timeout separately."""
         text_a_length = len(self.text_a)
-        refine_step = max(1, plan.coarse_stride // 2)
-        max_refine_starts = max(120, len(coarse_starts) * 30)
+        refine_step = max(1, plan.coarse_stride // REFINE_STEP_DIVISOR)
+        max_refine_starts = max(
+            REFINE_MIN_STARTS, len(coarse_starts) * REFINE_STARTS_PER_COARSE
+        )
         refined_starts: set[int] = set()
         state = _WindowSearch()
 
@@ -746,7 +877,7 @@ class TextMatcher:
                 state.opened_end = opened_end
                 state.core_end = core_end
 
-            if similarity >= 1.0:
+            if similarity >= PERFECT_SIMILARITY:
                 return True
         return False
 
@@ -788,7 +919,9 @@ class TextMatcher:
 
             if chunk_index > 0:
                 # Back off slightly so a deep hit does not skip across sentences.
-                backtrack = max(4, len(chunk_text) // 8)
+                backtrack = max(
+                    CHUNK_BACKTRACK_MIN, len(chunk_text) // CHUNK_BACKTRACK_DIVISOR
+                )
                 self.last_search_end_pos = max(0, self.last_search_end_pos - backtrack)
 
             use_last_pos = start_from_last_pos if chunk_index == 0 else True

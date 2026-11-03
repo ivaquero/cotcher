@@ -1,0 +1,68 @@
+# Matcher tuning baseline. This is the tree params.py loads into DEFAULT_PARAMS,
+# and the reference the optional override (matcher_params.toml) is merged onto.
+# Every value mirrors what used to be module-level constants at the top of
+# matcher.py; edit matcher_params.toml to override instead of touching this file.
+
+[window]
+base_min_ratio = 0.9
+base_max_ratio = 1.35
+min_ratio_floor = 0.55
+min_ratio_span = 0.05
+min_scale = 0.2
+
+[context]
+extension_ratio = 0.08
+extension_min = 4
+extension_sides = 2
+
+[coarse]
+stride_divisor = 6
+max_candidates = 48
+min_candidates = 10
+span_multiplier = 80
+candidates_per_core = 2
+
+[refine]
+min_radius = 2
+radius_factor = 3
+step_divisor = 2
+length_step_divisor = 8
+exact_length_enumeration_span = 14
+min_starts = 120
+starts_per_coarse = 30
+gate_best_slack = 10.0
+gate_threshold_slack = 20.0
+gate_absolute_min = 30.0
+
+[refine.weights]
+ratio = 0.5
+weighted = 0.35
+partial = 0.15
+
+[scoring]
+percent_scale = 100.0
+perfect_similarity = 1.0
+
+[recovery]
+edge_scan_max = 64
+punct_scan_max = 8
+trailing_punctuation = '.,!?;:)]}"'
+apostrophe_chars = ["'", "’"]
+min_expand = 10
+expand_ratio = 0.45
+score_tolerance = 1.0
+
+[chunk]
+backtrack_min = 4
+backtrack_divisor = 8
+
+[merge]
+length_tolerance_min = 6
+length_tolerance_divisor = 25
+contiguous_slack = 0.015
+contiguous_override = 0.01
+
+[merge.weights]
+ratio = 0.55
+weighted = 0.35
+partial = 0.1

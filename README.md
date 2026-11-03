@@ -88,7 +88,9 @@ With `.venv` activated, `python main.py` works as well.
 
 ## Configuration
 
-Startup defaults come from `config.toml`, the only external source of defaults. It holds 13 keys — similarity threshold, timeout, chunk size, window width scale, window geometry, clipboard poll interval, and match debounce. A copy placed next to the executable overrides the bundled one, so parameters can change without rebuilding.
+Startup defaults come from `config.toml`, the only user-facing source of defaults. It holds 13 keys — similarity threshold, timeout, chunk size, window width scale, window geometry, clipboard poll interval, and match debounce. A copy placed next to the executable overrides the bundled one, so parameters can change without rebuilding.
+
+The deeper matching-algorithm tuning constants live separately as TOML under `config/` (`defaults.toml` baseline plus an optional `matcher_params.toml` override); see [docs/technical.md](docs/technical.md) for details.
 
 A missing key, a typo, or an out-of-range value falls back to the built-in default and is logged; nothing raises. UI changes apply to the current run only and are never written back.
 

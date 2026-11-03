@@ -1,0 +1,241 @@
+"""Tuning parameters for the matching algorithm, loaded from TOML in ``config/``.
+
+Two files cooperate here. ``config/defaults.toml`` is the pristine baseline — it
+holds every value the heuristic can read and is what :data:`DEFAULT_PARAMS` is
+loaded from at import. ``config/matcher_params.toml`` is the editable override:
+it is merged on top of the baseline, so a tuning session adds only the keys it
+wants to change (the shipped copy is empty, meaning "no overrides"). A frozen
+build also looks for ``config/matcher_params.toml`` beside the executable, so a
+released app can be re-tuned without a rebuild.
+
+The override is merged with :func:`_merge`, which walks the baseline structure
+and accepts an override only where its shape matches: a missing override file,
+malformed TOML or a wrong-typed value all fall back to the baseline value for
+that key, and each rejection is logged under ``cotcher.params`` so it lands in
+``cotcher.log``. The baseline is treated as mandatory infrastructure — if
+``config/defaults.toml`` is missing or unreadable the loader raises, because
+there is no safe fallback and a build that forgot to bundle it must fail loudly
+rather than match on half-set numbers.
+"""
+
+import logging
+import os
+import sys
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from paths import resolve_asset_path
+
+CONFIG_DIR_NAME = "config"
+DEFAULTS_FILENAME = "defaults.toml"
+MATCHER_PARAMS_FILENAME = "matcher_params.toml"
+
+logger = logging.getLogger("cotcher.params")
+
+# The baseline always comes from the bundle / source tree, never a user drop-in:
+# it is the reference the override is validated against, so it must stay stable.
+CONFIG_DIR = Path(resolve_asset_path(CONFIG_DIR_NAME))
+DEFAULT_PARAMS_FILE = CONFIG_DIR / DEFAULTS_FILENAME
+
+
+@dataclass(frozen=True)
+class ScoringWeights:
+    """The ratio / WRatio / partial_ratio blend one scoring stage uses.
+
+    Two instances exist: the refine stage tolerates partial overlap, the merge
+    stage damps that bias further by weighting ``ratio`` higher and ``partial``
+    lower.
+    """
+
+    ratio: float
+    weighted: float
+    partial: float
+
+
+def _load_default_params(path: Path = DEFAULT_PARAMS_FILE) -> dict[str, Any]:
+    """Read the baseline tree from ``config/defaults.toml``.
+
+    The baseline is required: there is no inline copy to fall back on, so an
+    unreadable or malformed file raises instead of letting the app run with an
+    incomplete set of numbers.
+    """
+    try:
+        source = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        logger.error("Failed to read defaults file %s: %s", path, error)
+        raise RuntimeError(
+            f"Required matcher defaults file {path} is unreadable"
+        ) from error
+    if not isinstance(source, dict):
+        # A valid TOML document is always a table; this guards a caller that
+        # hands us something else.
+        logger.error("Defaults file %s is not a TOML table: %r", path, source)
+        raise TypeError(f"Matcher defaults file {path} must contain a TOML table")
+    return source
+
+
+# Loaded once at import; DEFAULT_PARAMS is the base the override merges onto and
+# the structure _merge validates against.
+DEFAULT_PARAMS: dict[str, Any] = _load_default_params()
+
+
+def params_file_path() -> Path:
+    """Locate the override ``matcher_params.toml``: bundled, or beside the exe.
+
+    Mirrors :func:`config.config_file_path` — under a frozen build the copy in
+    ``<exe>/config/`` wins, so a released app can be re-tuned without unpacking
+    the onefile archive; otherwise the bundled / source-tree copy under
+    ``config/`` is used.
+    """
+    if getattr(sys, "frozen", False):
+        beside_executable = (
+            Path(sys.executable).parent / CONFIG_DIR_NAME / MATCHER_PARAMS_FILENAME
+        )
+        if beside_executable.is_file():
+            return beside_executable
+    return Path(
+        resolve_asset_path(os.path.join(CONFIG_DIR_NAME, MATCHER_PARAMS_FILENAME))
+    )
+
+
+def _is_compatible(default: Any, value: Any) -> bool:
+    """Whether ``value`` may stand in for ``default`` without further checks."""
+    if isinstance(default, bool):
+        return isinstance(value, bool)
+    if isinstance(default, int):
+        # bool subclasses int: exclude it or true / false quietly become 1 / 0.
+        return isinstance(value, int) and not isinstance(value, bool)
+    if isinstance(default, float):
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(default, str):
+        return isinstance(value, str)
+    if isinstance(default, list):
+        # Every list-valued parameter is a set of single-character strings
+        # (apostrophe forms). Reject the empty list so the tokenizer cannot end
+        # up with no valid characters.
+        return (
+            isinstance(value, list)
+            and len(value) > 0
+            and all(isinstance(char, str) and len(char) == 1 for char in value)
+        )
+    return False
+
+
+def _coerce(default: Any, value: Any) -> Any:
+    """Cast an int up to a float when the default is float, so math stays uniform."""
+    if isinstance(default, float) and isinstance(value, int):
+        return float(value)
+    return value
+
+
+def _merge(default: Any, override: Any, path: str) -> Any:
+    """Recursively overlay ``override`` onto ``default``, logging every rejection."""
+    if isinstance(default, dict):
+        if override is not None and not isinstance(override, dict):
+            logger.warning(
+                "Params %s is not a table: %r; using defaults",
+                path or "<root>",
+                override,
+            )
+        sub = override if isinstance(override, dict) else {}
+        merged: dict[str, Any] = {}
+        for key, sub_default in default.items():
+            child_path = f"{path}.{key}" if path else key
+            if key in sub:
+                merged[key] = _merge(sub_default, sub[key], child_path)
+            else:
+                merged[key] = sub_default
+        return merged
+
+    if not _is_compatible(default, override):
+        logger.warning(
+            "Params %s has unexpected value: %r; using %r", path, override, default
+        )
+        return default
+    return _coerce(default, override)
+
+
+def _read_source(path: Path) -> dict[str, Any]:
+    """Parse the override TOML file. Every failure degrades to an empty dict."""
+    if not path.is_file():
+        logger.warning("Override file not found at %s, using baseline defaults", path)
+        return {}
+    try:
+        parsed = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        logger.error("Failed to read override file %s: %s", path, error)
+        return {}
+    if not isinstance(parsed, dict):
+        logger.error("Override file %s is not a TOML table: %r", path, parsed)
+        return {}
+    return parsed
+
+
+def load_matcher_params() -> dict[str, Any]:
+    """Merge the override onto :data:`DEFAULT_PARAMS`; the result is always total."""
+    return _merge(DEFAULT_PARAMS, _read_source(params_file_path()), "")
+
+
+# Load once at import so the module-level UPPER_CASE bindings below stay in
+# sync with the TOML without a filesystem hit per matcher call.
+_MATCHER_PARAMS = load_matcher_params()
+
+_WINDOW = _MATCHER_PARAMS["window"]
+_CONTEXT = _MATCHER_PARAMS["context"]
+_COARSE = _MATCHER_PARAMS["coarse"]
+_REFINE = _MATCHER_PARAMS["refine"]
+_SCORING = _MATCHER_PARAMS["scoring"]
+_RECOVERY = _MATCHER_PARAMS["recovery"]
+_CHUNK = _MATCHER_PARAMS["chunk"]
+_MERGE = _MATCHER_PARAMS["merge"]
+
+WINDOW_BASE_MIN_RATIO = _WINDOW["base_min_ratio"]
+WINDOW_BASE_MAX_RATIO = _WINDOW["base_max_ratio"]
+WINDOW_MIN_RATIO_FLOOR = _WINDOW["min_ratio_floor"]
+WINDOW_MIN_RATIO_SPAN = _WINDOW["min_ratio_span"]
+WINDOW_MIN_SCALE = _WINDOW["min_scale"]
+
+CONTEXT_EXTENSION_RATIO = _CONTEXT["extension_ratio"]
+CONTEXT_EXTENSION_MIN = _CONTEXT["extension_min"]
+CONTEXT_EXTENSION_SIDES = _CONTEXT["extension_sides"]
+
+COARSE_STRIDE_DIVISOR = _COARSE["stride_divisor"]
+COARSE_MAX_CANDIDATES = _COARSE["max_candidates"]
+COARSE_MIN_CANDIDATES = _COARSE["min_candidates"]
+COARSE_SPAN_MULTIPLIER = _COARSE["span_multiplier"]
+COARSE_CANDIDATES_PER_CORE = _COARSE["candidates_per_core"]
+
+REFINE_MIN_RADIUS = _REFINE["min_radius"]
+REFINE_RADIUS_FACTOR = _REFINE["radius_factor"]
+REFINE_STEP_DIVISOR = _REFINE["step_divisor"]
+LENGTH_STEP_DIVISOR = _REFINE["length_step_divisor"]
+EXACT_LENGTH_ENUMERATION_SPAN = _REFINE["exact_length_enumeration_span"]
+REFINE_MIN_STARTS = _REFINE["min_starts"]
+REFINE_STARTS_PER_COARSE = _REFINE["starts_per_coarse"]
+REFINE_GATE_BEST_SLACK = _REFINE["gate_best_slack"]
+REFINE_GATE_THRESHOLD_SLACK = _REFINE["gate_threshold_slack"]
+REFINE_GATE_ABSOLUTE_MIN = _REFINE["gate_absolute_min"]
+
+PERCENT_SCALE = _SCORING["percent_scale"]
+PERFECT_SIMILARITY = _SCORING["perfect_similarity"]
+
+EDGE_SCAN_MAX = _RECOVERY["edge_scan_max"]
+PUNCT_SCAN_MAX = _RECOVERY["punct_scan_max"]
+TRAILING_PUNCTUATION = _RECOVERY["trailing_punctuation"]
+APOSTROPHE_CHARS = frozenset(_RECOVERY["apostrophe_chars"])
+RECOVERY_MIN_EXPAND = _RECOVERY["min_expand"]
+RECOVERY_EXPAND_RATIO = _RECOVERY["expand_ratio"]
+RECOVERY_SCORE_TOLERANCE = _RECOVERY["score_tolerance"]
+
+CHUNK_BACKTRACK_MIN = _CHUNK["backtrack_min"]
+CHUNK_BACKTRACK_DIVISOR = _CHUNK["backtrack_divisor"]
+
+MERGE_LENGTH_TOLERANCE_MIN = _MERGE["length_tolerance_min"]
+MERGE_LENGTH_TOLERANCE_DIVISOR = _MERGE["length_tolerance_divisor"]
+MERGE_CONTIGUOUS_SLACK = _MERGE["contiguous_slack"]
+MERGE_CONTIGUOUS_OVERRIDE = _MERGE["contiguous_override"]
+
+REFINE_WEIGHTS = ScoringWeights(**_REFINE["weights"])
+MERGE_WEIGHTS = ScoringWeights(**_MERGE["weights"])

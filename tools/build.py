@@ -16,6 +16,9 @@ AUTHOR_COPYRIGHT = f"© {AUTHOR_SIGNATURE}"
 # the repository root, so the anchor must be the parent of this file's directory.
 BASE_DIR = Path(__file__).resolve().parent.parent
 APP_CONFIG_PATH = BASE_DIR / "config.toml"
+CONFIG_DIR_PATH = BASE_DIR / "config"
+MATCHER_PARAMS_PATH = CONFIG_DIR_PATH / "matcher_params.toml"
+MATCHER_DEFAULTS_PATH = CONFIG_DIR_PATH / "defaults.toml"
 MACOS_SVG_ICON_PATH = BASE_DIR / "assets" / "icon.svg"
 MACOS_ICNS_ICON_PATH = BASE_DIR / "assets" / "icon.icns"
 WINDOWS_ICO_ICON_PATH = BASE_DIR / "assets" / "icon.ico"
@@ -405,6 +408,8 @@ def build_executable() -> bool:
         "--noupx",
         f"--add-data={MACOS_SVG_ICON_PATH}{data_separator}assets",
         f"--add-data={APP_CONFIG_PATH}{data_separator}.",
+        f"--add-data={MATCHER_PARAMS_PATH}{data_separator}config",
+        f"--add-data={MATCHER_DEFAULTS_PATH}{data_separator}config",
     ]
 
     # Platform-specific flags

@@ -1,21 +1,18 @@
 #!/usr/bin/env python3
 """Cotcher main program - the window, the thread-pool bridge, and the entry point.
 
-The code sits in five layers that no longer share a file:
+The code sits in five layers that no longer share a file, each imported by name
+below:
 
 ``matcher``    the matching algorithm, free of Qt
 ``controller`` the policy between a finished match and the window, free of Qt
 ``clipboard``  the clipboard polling state machine
 ``paste``      paste-key injection, one branch per platform
 ``layout``     the wrapping parameter-row layout
-
-Their public names are re-exported below, so ``from main import TextMatcher``
-keeps working for callers written before the split.
 """
 
 import logging
 import os
-import re
 import sys
 
 from PySide6.QtCore import (
@@ -60,31 +57,12 @@ from controller import MatchController
 from layout import FlowLayout
 from matcher import (
     MatchOutcome,
-    TextMatcher,
-    is_ascii_word_char,
+    extract_highlight_tokens,
     is_word_boundary,
     run_match,
 )
 from paste import auto_paste
 from paths import resolve_asset_path
-
-# Compatibility surface: these four modules were one file, so their public
-# names stay importable from here. Listing them in __all__ is what marks the
-# two the window does not call itself as deliberate re-exports.
-__all__ = [
-    "ClipboardMonitor",
-    "FlowLayout",
-    "MainWindow",
-    "MatchOutcome",
-    "MatchSignals",
-    "MatchTask",
-    "TextMatcher",
-    "auto_paste",
-    "is_ascii_word_char",
-    "is_word_boundary",
-    "main",
-    "run_match",
-]
 
 logger = logging.getLogger(f"{LOGGER_NAME}.main")
 
@@ -490,11 +468,7 @@ class MainWindow(QMainWindow):
                 file_content = f.read()
             self.text_a_content = file_content
             # Show the file name rather than the full path
-            file_name = (
-                file_path.split("/")[-1]
-                if "/" in file_path
-                else file_path.split("\\")[-1]
-            )
+            file_name = os.path.basename(file_path)
             self.file_path_label.setText(f"Reference Text: {file_name}")
             self.status_label.setText("Status: File loaded successfully")
             return True
@@ -620,10 +594,16 @@ class MainWindow(QMainWindow):
     def apply_match_outcome(self, outcome: MatchOutcome) -> None:
         """Render what the controller decided; the controller drove the effects."""
         try:
+            # auto_paste sends the shortcut to whichever window is active now. If
+            # Cotcher itself is active - the user typed in the input pane or clicked
+            # Match Now - the paste would land in our own read-only result pane, so
+            # only the clipboard-monitor path (focus stays in the external app) may
+            # paste.
+            paste_requested = self.auto_paste_enabled and not self.isActiveWindow()
             presentation = self.match_controller.present(
                 outcome,
                 self.similarity_threshold,
-                self.auto_paste_enabled,
+                paste_requested,
                 copy_text=self.copy_text_c_to_clipboard,
                 paste=auto_paste,
             )
@@ -649,11 +629,10 @@ class MainWindow(QMainWindow):
         format_red.setForeground(QColor("red"))
         format_red.setFontWeight(QFont.Weight.Bold)
 
-        # English mode: ASCII words only (contractions such as don't are supported)
-        b_words = re.findall(r"[A-Za-z]+(?:'[A-Za-z]+)?", text_b)
-
-        # Deduplicate and drop tokens that are too short
-        b_words = sorted({word for word in b_words if len(word) > 1})
+        # English mode: ASCII words only (contractions such as don't are supported).
+        # The token definition lives in matcher, not here, so the highlighter and
+        # the algorithm can never drift apart on what counts as a word.
+        b_words = extract_highlight_tokens(text_b)
 
         # Look up every matching word in text C
         text_c_lower = text_c.lower()

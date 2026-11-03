@@ -1,0 +1,8 @@
+# Optional overrides for the matcher, merged on top of defaults.toml.
+# Add only the keys you want to change; anything absent falls back to the
+# baseline. A value whose type does not match defaults.toml is ignored with a
+# log line, never applied. This file ships empty (parses to {}) on purpose.
+#
+# Example — narrow the candidate window band:
+#   [window]
+#   base_min_ratio = 0.8

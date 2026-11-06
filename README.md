@@ -92,6 +92,8 @@ Startup defaults come from `config.toml`, the only user-facing source of default
 
 The deeper matching-algorithm tuning constants live separately as TOML under `config/` (`defaults.toml` baseline plus an optional `matcher_params.toml` override); see [docs/technical.md](docs/technical.md) for details.
 
+Not to be confused: the root `config.toml`, the `config.py` module that loads it, and the `config/` directory holding the tuning files all share the same word but cover different surfaces — startup defaults, clamping logic, and matcher knobs respectively.
+
 A missing key, a typo, or an out-of-range value falls back to the built-in default and is logged; nothing raises. UI changes apply to the current run only and are never written back.
 
 The full key table with ranges and defaults, plus the `cotcher.log` diagnostic trail, is in [docs/technical.md](docs/technical.md).
@@ -110,7 +112,7 @@ The script cleans, runs PyInstaller, applies the author signature and optional W
 uv run python -m unittest discover -s tests -t .
 ```
 
-92 cases plus one `expectedFailure`, covering the config layer, the matching algorithm, the result decisions, the clipboard suppression state machine, and the build script. All but the GUI need no Qt, so the suites run on the system interpreter as well.
+118 cases plus one `expectedFailure`, covering the config layer, the matcher tuning loader, the matching algorithm, the result decisions, the clipboard suppression state machine, and the build script. All six suites need no Qt, so they run on the system interpreter as well.
 
 ## Documentation
 

@@ -52,7 +52,7 @@ from PySide6.QtWidgets import (
 )
 
 from clipboard import ClipboardMonitor
-from config import LOGGER_NAME, configure_logging, load_app_config
+from config import LOGGER_NAME, PARAM_RANGES, configure_logging, load_app_config
 from controller import MatchController
 from layout import FlowLayout
 from matcher import (
@@ -230,8 +230,9 @@ class MainWindow(QMainWindow):
         params_widget = QWidget()
         params_layout = FlowLayout(params_widget, margin=0, hspacing=8, vspacing=6)
 
+        sim_lo, sim_hi = PARAM_RANGES["similarity_threshold"]
         self.similarity_spinbox = QSpinBox()
-        self.similarity_spinbox.setRange(1, 100)
+        self.similarity_spinbox.setRange(int(sim_lo * 100), int(sim_hi * 100))
         self.similarity_spinbox.setValue(int(self.similarity_threshold * 100))
         self.similarity_spinbox.valueChanged.connect(self.on_similarity_changed)
         self.similarity_spinbox.setFixedWidth(50)
@@ -239,15 +240,17 @@ class MainWindow(QMainWindow):
             _build_spin_group("Similarity:", self.similarity_spinbox, suffix_text="%")
         )
 
+        time_lo, time_hi = PARAM_RANGES["time_threshold"]
         self.time_spinbox = QSpinBox()
-        self.time_spinbox.setRange(1, 60)
+        self.time_spinbox.setRange(int(time_lo), int(time_hi))
         self.time_spinbox.setValue(int(self.time_threshold))
         self.time_spinbox.valueChanged.connect(self.on_time_changed)
         self.time_spinbox.setFixedWidth(50)
         params_layout.addWidget(_build_spin_group("Timeout:", self.time_spinbox))
 
+        chunk_lo, chunk_hi = PARAM_RANGES["chunk_size"]
         self.chunk_size_spinbox = QSpinBox()
-        self.chunk_size_spinbox.setRange(50, 2_000)
+        self.chunk_size_spinbox.setRange(int(chunk_lo), int(chunk_hi))
         self.chunk_size_spinbox.setValue(self.chunk_size)
         self.chunk_size_spinbox.setSingleStep(50)
         self.chunk_size_spinbox.valueChanged.connect(self.on_chunk_size_changed)
@@ -263,8 +266,9 @@ class MainWindow(QMainWindow):
         window_width_layout.setSpacing(4)
         window_width_layout.addWidget(QLabel("Win%:"))
 
+        win_lo, win_hi = PARAM_RANGES["candidate_window_width_percent"]
         self.candidate_window_width_slider = QSlider(Qt.Orientation.Horizontal)
-        self.candidate_window_width_slider.setRange(50, 200)
+        self.candidate_window_width_slider.setRange(int(win_lo), int(win_hi))
         self.candidate_window_width_slider.setSingleStep(10)
         self.candidate_window_width_slider.setPageStep(10)
         self.candidate_window_width_slider.setValue(self.candidate_window_width_percent)
@@ -671,9 +675,12 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Close event."""
-        # Stop the clipboard monitor
+        # Stop the clipboard monitor and refresh the status label so the
+        # grey "stopped" branch actually reflects what just happened, even
+        # if the window is only moments from tearing down.
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.stop()
+            self.update_clipboard_state_label()
 
         # Detach the result slot and drain the pool before the widgets go away.
         # A run in flight blocks here, but only for as long as its own timeout,

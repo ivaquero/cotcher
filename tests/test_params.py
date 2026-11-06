@@ -333,6 +333,89 @@ class FrozenPathLookupTests(unittest.TestCase):
                 self.assertEqual(params.params_file_path(), bundled)
 
 
+class BootstrapLoggingTests(unittest.TestCase):
+    """_bootstrap_logging must not raise, and stays quiet when stderr is live.
+
+    The windowed ``--windowed`` build sets ``sys.stderr`` to ``None``, so the
+    baseline loader's failure path would otherwise call ``logger.error`` into
+    nothing and only ``RuntimeError`` would surface — invisible to a user
+    staring at a closed app. The bootstrap is what closes that gap.
+    """
+
+    def setUp(self):
+        cotcher = logging.getLogger("cotcher")
+        self._saved = list(cotcher.handlers)
+        cotcher.handlers.clear()
+        self.addCleanup(self._restore)
+
+    def _restore(self):
+        cotcher = logging.getLogger("cotcher")
+        cotcher.handlers.clear()
+        for handler in self._saved:
+            cotcher.addHandler(handler)
+
+    def test_short_circuits_when_stderr_exists(self):
+        # Every non-windowed run (including this test process) has sys.stderr
+        # and logging.lastResort will already deliver the warning to a console.
+        with mock.patch("config.configure_logging") as spy:
+            params._bootstrap_logging()
+        spy.assert_not_called()
+
+    def test_installs_handler_when_stderr_is_missing(self):
+        with (
+            mock.patch.object(sys, "stderr", None),
+            mock.patch("config.configure_logging") as spy,
+        ):
+            params._bootstrap_logging()
+        spy.assert_called_once()
+
+    def test_is_idempotent_when_handler_already_present(self):
+        # If cotcher already has a sink, we leave it alone even when stderr
+        # has gone missing — the point is only to guarantee a handler exists.
+        logging.getLogger("cotcher").addHandler(logging.NullHandler())
+        with (
+            mock.patch.object(sys, "stderr", None),
+            mock.patch("config.configure_logging") as spy,
+        ):
+            params._bootstrap_logging()
+        spy.assert_not_called()
+
+    def test_bootstrap_never_swallows_by_raising_itself(self):
+        # If config.configure_logging blows up for any reason, the bootstrap
+        # must not add a second exception on top of the underlying failure.
+        with (
+            mock.patch.object(sys, "stderr", None),
+            mock.patch(
+                "config.configure_logging", side_effect=OSError("disk gone")
+            ),
+        ):
+            params._bootstrap_logging()  # must not raise
+
+    def test_failure_paths_trigger_the_bootstrap(self):
+        # The bootstrap only pays off if the loader actually calls it before
+        # logging + raising. Pin that for both defaults and override failures.
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(params, "_bootstrap_logging") as spy,
+            capture_log(),
+        ):
+            bad = Path(tmp) / params.DEFAULTS_FILENAME
+            bad.write_text(BAD_TOML, encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                params._load_default_params(bad)
+        spy.assert_called_once()
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(params, "_bootstrap_logging") as spy,
+            capture_log(),
+        ):
+            bad_override = Path(tmp) / params.MATCHER_PARAMS_FILENAME
+            bad_override.write_text(BAD_TOML, encoding="utf-8")
+            self.assertEqual(params._read_source(bad_override), {})
+        spy.assert_called_once()
+
+
 class MatcherImportSmokeTests(unittest.TestCase):
     """matcher.py's UPPER_CASE names must line up with the baseline TOML.
 

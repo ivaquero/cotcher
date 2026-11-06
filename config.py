@@ -90,6 +90,20 @@ DEFAULT_APP_CONFIG: AppConfig = {
 }
 
 
+# Accepted range for every numeric key the UI exposes. Single source of truth:
+# ``load_app_config`` below clamps to these bounds, and ``main.py`` uses the
+# same values for its spin box / slider ranges so widening the clamp cannot
+# leave the widget stuck at the old ceiling.
+# Values are in backend units — ``similarity_threshold`` and the window scale
+# are ratios, ``time_threshold`` is seconds, ``chunk_size`` is characters.
+PARAM_RANGES: dict[str, tuple[float, float]] = {
+    "similarity_threshold": (0.01, 1.0),
+    "time_threshold": (1.0, 60.0),
+    "chunk_size": (50, 2_000),
+    "candidate_window_width_percent": (50, 200),
+}
+
+
 def _config_table(source: Mapping[str, object], key: str) -> Mapping[str, object]:
     """Return one TOML sub-table; treat a missing or mistyped one as empty."""
     value = source.get(key)
@@ -246,29 +260,25 @@ def load_app_config() -> AppConfig:
                 matcher_source,
                 "similarity_threshold",
                 defaults["matcher"]["similarity_threshold"],
-                0.01,
-                1.0,
+                *PARAM_RANGES["similarity_threshold"],
             ),
             time_threshold=_read_float(
                 matcher_source,
                 "time_threshold",
                 defaults["matcher"]["time_threshold"],
-                1.0,
-                60.0,
+                *PARAM_RANGES["time_threshold"],
             ),
             chunk_size=_read_int(
                 matcher_source,
                 "chunk_size",
                 defaults["matcher"]["chunk_size"],
-                50,
-                2_000,
+                *PARAM_RANGES["chunk_size"],
             ),
             candidate_window_width_percent=_read_int(
                 matcher_source,
                 "candidate_window_width_percent",
                 defaults["matcher"]["candidate_window_width_percent"],
-                50,
-                200,
+                *PARAM_RANGES["candidate_window_width_percent"],
             ),
         ),
         ui=UiConfig(

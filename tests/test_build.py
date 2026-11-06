@@ -123,6 +123,24 @@ class CleanUnnecessaryFilesTests(TemporaryDistTestCase):
         self.assertFalse(leftover.exists())
         self.assertIn("unnecessary files", out.getvalue())
 
+    def test_an_unremovable_target_is_warned_not_silently_skipped(self):
+        # Antivirus, an open handle, or a read-only directory can all make
+        # unlink fail. Previously that was swallowed, so a build with residue
+        # looked identical to a clean pass. Now the warning names the path.
+        make_file(self.dist / "cotcher.pdb")
+        with (
+            mock.patch.dict(os.environ, {build.DIST_CLEAN_ENABLED_ENV: "1"}),
+            mock.patch(
+                "pathlib.Path.unlink", side_effect=OSError("locked by test")
+            ),
+            captured_stdout() as out,
+        ):
+            build.clean_unnecessary_files(self.dist)
+
+        output = out.getvalue()
+        self.assertIn("Warning: could not remove", output)
+        self.assertIn("locked by test", output)
+
     def test_runtime_libraries_and_test_named_modules_are_never_targets(self):
         """The R10 regression: pattern cleanup must not gut a working bundle."""
         survivors = [

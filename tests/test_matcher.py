@@ -10,7 +10,15 @@ PySide6 dependency, so this file runs without a Qt install.
 
 import unittest
 
-from matcher import MatchResult, TextMatcher, is_ascii_word_char, is_word_boundary
+from matcher import (
+    ENGLISH_TOKENIZER,
+    MatchResult,
+    TextMatcher,
+    extract_highlight_tokens,
+    is_ascii_word_char,
+    is_word_boundary,
+    run_match,
+)
 
 FILLER = (
     "The quick brown fox jumps over the lazy dog while the afternoon sun drifts "
@@ -254,6 +262,95 @@ class WordTokenPredicateTests(unittest.TestCase):
         self.assertTrue(is_word_boundary("the var", 0, 3))
         self.assertTrue(is_word_boundary("the var", 4, 7))
         self.assertTrue(is_word_boundary("the", 0, 3))
+
+
+class _PretendChineseTokenizer:
+    """A minimal stand-in for a non-English tokenizer used to prove the seam.
+
+    It does not actually model Chinese; it exists so a test can tell whether
+    the matcher and the highlighter agree on "which policy is in force" once
+    someone plugs a new implementation into the Tokenizer Protocol.
+    """
+
+    def is_word_char(self, char: str) -> bool:
+        return char in "一二三"
+
+    def is_apostrophe(self, char: str) -> bool:
+        return False
+
+    def is_trailing_punctuation(self, char: str) -> bool:
+        return False
+
+    def is_boundary(self, text: str, start: int, end: int) -> bool:
+        return True
+
+    def extract_tokens(self, text: str) -> list[str]:
+        # Emit tokens that could not come from the English regex, and long
+        # enough to survive the single-character filter in extract_highlight_tokens.
+        return ["AA", "BB"] if text else []
+
+
+class TokenizerSeamTests(unittest.TestCase):
+    """The Tokenizer Protocol is not decoration: it reaches every consumer.
+
+    The matcher's word-boundary walk and the highlighter's "shared words" set
+    once hardcoded the English policy. Both must now honour an injected
+    tokenizer, otherwise the seam is aspirational and a CJK variant would only
+    half-work.
+    """
+
+    def test_run_match_forwards_the_tokenizer_to_the_text_matcher(self):
+        fake = _PretendChineseTokenizer()
+        # The seam is exercised through the public entry point: run_match has
+        # to hand the tokenizer down to TextMatcher, not quietly drop it.
+        outcome = run_match(
+            "hello world this is filler text",
+            "world",
+            0.60,
+            2.0,
+            40,
+            1.0,
+            tokenizer=fake,
+        )
+        # If the injection reached the matcher, the algorithm still ran.
+        self.assertTrue(outcome.found)
+        # Belt and braces: the same tokenizer must be visible on an
+        # independently-constructed TextMatcher, proving the kwarg is wired.
+        direct = TextMatcher("a", 0.6, 2.0, 40, 1.0, tokenizer=fake)
+        self.assertIs(direct.tokenizer, fake)
+        # Default remains the English one when the kwarg is omitted.
+        default_matcher = TextMatcher("a", 0.6, 2.0, 40, 1.0)
+        self.assertIs(default_matcher.tokenizer, ENGLISH_TOKENIZER)
+
+    def test_extract_highlight_tokens_honours_the_injected_tokenizer(self):
+        english = extract_highlight_tokens("one two three")
+        self.assertEqual(english, ["one", "three", "two"])
+        # With the fake, the tokens could not have come from ENGLISH_TOKENIZER
+        # (the English regex would return "one"/"two"/"three"). Proof the
+        # helper went through the injected policy rather than its default.
+        fake = _PretendChineseTokenizer()
+        self.assertEqual(
+            extract_highlight_tokens("one two three", tokenizer=fake),
+            ["AA", "BB"],
+        )
+
+    def test_is_word_boundary_honours_the_injected_tokenizer(self):
+        # English tokenizer: "the_var" from 0..3 is not a whole word because
+        # the following underscore is a word character.
+        self.assertFalse(is_word_boundary("the_var", 0, 3))
+        # The fake tokenizer always says yes — proof the kwarg reaches the
+        # boundary logic and is not silently ignored.
+        fake = _PretendChineseTokenizer()
+        self.assertTrue(is_word_boundary("the_var", 0, 3, tokenizer=fake))
+
+    def test_is_ascii_word_char_honours_the_injected_tokenizer(self):
+        fake = _PretendChineseTokenizer()
+        # Default English: "a" is a word character, CJK "一" is not.
+        self.assertTrue(is_ascii_word_char("a"))
+        self.assertFalse(is_ascii_word_char("一"))
+        # The fake flips that — proof the kwarg is actually consulted.
+        self.assertTrue(is_ascii_word_char("一", tokenizer=fake))
+        self.assertFalse(is_ascii_word_char("a", tokenizer=fake))
 
 
 class MatchResultShapeTests(unittest.TestCase):

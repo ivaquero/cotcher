@@ -18,6 +18,7 @@ there is no safe fallback and a build that forgot to bundle it must fail loudly
 rather than match on half-set numbers.
 """
 
+import contextlib
 import logging
 import os
 import sys
@@ -38,6 +39,32 @@ logger = logging.getLogger("cotcher.params")
 # it is the reference the override is validated against, so it must stay stable.
 CONFIG_DIR = Path(resolve_asset_path(CONFIG_DIR_NAME))
 DEFAULT_PARAMS_FILE = CONFIG_DIR / DEFAULTS_FILENAME
+
+
+def _bootstrap_logging() -> None:
+    """Install cotcher's rotating log handler when there is no console to warn on.
+
+    ``config/defaults.toml`` is read at import time, before ``main()`` calls
+    :func:`config.configure_logging`. A PyInstaller ``--windowed`` build sets
+    ``sys.stderr`` to ``None``, so ``logging.lastResort`` has nowhere to write
+    and a baseline-load failure would vanish without a trace — the
+    ``RuntimeError`` alone surfaces to the user as an app that just does not
+    open. Call this from the failure paths only, and only when stderr really is
+    unavailable, so normal source runs (with a console) and unit tests (where
+    stderr is captured but non-None) keep going without creating a log file.
+    The lazy ``config`` import keeps params.py independent of the application
+    config layer at rest; the re-entry guard lives in ``configure_logging``.
+    """
+    if sys.stderr is not None:
+        return
+    if logging.getLogger("cotcher").handlers:
+        return
+    # Anything that fails here must not add a second exception on top of the
+    # underlying baseline/override failure the caller is about to log.
+    with contextlib.suppress(Exception):
+        from config import configure_logging
+
+        configure_logging()
 
 
 @dataclass(frozen=True)
@@ -64,6 +91,7 @@ def _load_default_params(path: Path = DEFAULT_PARAMS_FILE) -> dict[str, Any]:
     try:
         source = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        _bootstrap_logging()
         logger.error("Failed to read defaults file %s: %s", path, error)
         raise RuntimeError(
             f"Required matcher defaults file {path} is unreadable"
@@ -71,6 +99,7 @@ def _load_default_params(path: Path = DEFAULT_PARAMS_FILE) -> dict[str, Any]:
     if not isinstance(source, dict):
         # A valid TOML document is always a table; this guards a caller that
         # hands us something else.
+        _bootstrap_logging()
         logger.error("Defaults file %s is not a TOML table: %r", path, source)
         raise TypeError(f"Matcher defaults file {path} must contain a TOML table")
     return source
@@ -160,14 +189,17 @@ def _merge(default: Any, override: Any, path: str) -> Any:
 def _read_source(path: Path) -> dict[str, Any]:
     """Parse the override TOML file. Every failure degrades to an empty dict."""
     if not path.is_file():
+        _bootstrap_logging()
         logger.warning("Override file not found at %s, using baseline defaults", path)
         return {}
     try:
         parsed = tomllib.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        _bootstrap_logging()
         logger.error("Failed to read override file %s: %s", path, error)
         return {}
     if not isinstance(parsed, dict):
+        _bootstrap_logging()
         logger.error("Override file %s is not a TOML table: %r", path, parsed)
         return {}
     return parsed

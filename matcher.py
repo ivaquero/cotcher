@@ -185,31 +185,40 @@ class EnglishTokenizer:
 ENGLISH_TOKENIZER = EnglishTokenizer()
 
 
-def is_ascii_word_char(char: str) -> bool:
-    """Whole-word test against the default tokenizer (kept for existing callers)."""
-    return ENGLISH_TOKENIZER.is_word_char(char)
+def is_ascii_word_char(char: str, tokenizer: Tokenizer = ENGLISH_TOKENIZER) -> bool:
+    """Whole-word test; ``tokenizer`` lets callers pick a non-English policy."""
+    return tokenizer.is_word_char(char)
 
 
-def is_word_boundary(text: str, start: int, end: int) -> bool:
+def is_word_boundary(
+    text: str,
+    start: int,
+    end: int,
+    tokenizer: Tokenizer = ENGLISH_TOKENIZER,
+) -> bool:
     """Whether the range starts and ends on word boundaries.
 
     Shared by the matcher's token walk and the highlighter so the two agree on
     where a word starts and ends: an underscore joins a token, it does not split
-    one.
+    one. Pass a different ``tokenizer`` to shift the definition of "word" for
+    both callers at once — the default is the ASCII policy ``TextMatcher`` uses
+    unless another one is injected.
     """
-    return ENGLISH_TOKENIZER.is_boundary(text, start, end)
+    return tokenizer.is_boundary(text, start, end)
 
 
-def extract_highlight_tokens(text: str) -> list[str]:
+def extract_highlight_tokens(
+    text: str, tokenizer: Tokenizer = ENGLISH_TOKENIZER
+) -> list[str]:
     """Sorted, de-duplicated tokens eligible for highlighting in the result pane.
 
-    Uses the default tokenizer and drops single-character tokens. This lives in
-    the algorithm layer so the word definition has one home and the GUI never
-    carries its own copy of the token regex.
+    Drops single-character tokens. This lives in the algorithm layer so the word
+    definition has one home and the GUI never carries its own copy of the token
+    regex. When a ``TextMatcher`` is constructed with a non-default ``tokenizer``,
+    pass the same instance here so the UI agrees with the matcher about which
+    spans count as words.
     """
-    return sorted(
-        {token for token in ENGLISH_TOKENIZER.extract_tokens(text) if len(token) > 1}
-    )
+    return sorted({token for token in tokenizer.extract_tokens(text) if len(token) > 1})
 
 
 @dataclass
@@ -223,6 +232,26 @@ class _WindowSearch:
     opened_end: int = -1
     core_end: int = -1
     evaluated_windows: int = 0
+
+
+@dataclass
+class _ChunkWalk:
+    """Outcome of one pass through text B's chunks.
+
+    ``aborted_at`` is ``None`` when every chunk matched; a non-``None`` value
+    is the elapsed time the walk gave up on (either the budget ran out or a
+    chunk did not match well enough to trust), and the caller turns that into
+    the canonical miss. Bundling the per-chunk lists into one object keeps
+    ``find_best_match`` focused on the merge decision rather than on
+    bookkeeping the loop.
+    """
+
+    matched: list[str]
+    ranges: list[tuple[int, int]]
+    similarities: list[float]
+    last_end_pos: int
+    debugs: list[ChunkDebug]
+    aborted_at: float | None = None
 
 
 class TextMatcher:
@@ -881,10 +910,78 @@ class TextMatcher:
                 return True
         return False
 
+    def _walk_chunks(
+        self,
+        text_b_chunks: list[str],
+        start_from_last_pos: bool,
+        start_time: float,
+    ) -> _ChunkWalk:
+        """Iterate text B's chunks and record per-chunk match stats.
+
+        Each chunk is matched independently via :meth:`_find_best_match_single`
+        with the time budget that is left when the chunk begins. Between
+        chunks the search cursor is backed off a little so a deep hit inside
+        one chunk cannot skip past the sentence boundary that separates it
+        from the next. The walk stops the moment either the budget runs out
+        or a chunk fails; that ``aborted_at`` timestamp is what the caller
+        turns into a canonical miss, so the merge step only ever sees a
+        complete walk.
+        """
+        walk = _ChunkWalk(
+            matched=[],
+            ranges=[],
+            similarities=[],
+            last_end_pos=-1,
+            debugs=[],
+        )
+        for chunk_index, chunk_text in enumerate(text_b_chunks):
+            elapsed = time.time() - start_time
+            remaining_time = self.time_threshold - elapsed
+            if remaining_time <= 0:
+                walk.aborted_at = elapsed
+                return walk
+
+            if chunk_index > 0:
+                # Back off slightly so a deep hit does not skip across sentences.
+                backtrack = max(
+                    CHUNK_BACKTRACK_MIN, len(chunk_text) // CHUNK_BACKTRACK_DIVISOR
+                )
+                self.last_search_end_pos = max(0, self.last_search_end_pos - backtrack)
+
+            use_last_pos = start_from_last_pos if chunk_index == 0 else True
+            chunk_result, debug_info = self._find_best_match_single(
+                chunk_text,
+                use_last_pos,
+                remaining_time,
+            )
+            if debug_info is not None:
+                walk.debugs.append(debug_info)
+
+            if not chunk_result.found or chunk_result.similarity <= 0.0:
+                walk.aborted_at = time.time() - start_time
+                return walk
+
+            chunk_end_pos = chunk_result.end_index
+            walk.matched.append(chunk_result.text)
+            walk.similarities.append(chunk_result.similarity)
+            chunk_start_pos = max(0, chunk_end_pos - len(chunk_result.text) + 1)
+            walk.ranges.append((chunk_start_pos, chunk_end_pos + 1))
+            walk.last_end_pos = chunk_end_pos
+
+        return walk
+
     def find_best_match(
         self, text_b: str, start_from_last_pos: bool = True
     ) -> MatchResult:
-        """Find the best match for text B inside text A."""
+        """Find the best match for text B inside text A.
+
+        Short texts go through one single-chunk pass; longer ones are split
+        and walked by :meth:`_walk_chunks`, then stitched back together by
+        :meth:`_merge_chunk_matches`. The final similarity takes the better
+        of the per-chunk mean and the merged span's own score, so a strong
+        contiguous hit outranks an average of partials while a uniformly good
+        chunk sequence still wins when the merge cannot find one.
+        """
         start_time = time.time()
         self.last_match_debug = None
         if not text_b or not self.text_a:
@@ -904,58 +1001,23 @@ class TextMatcher:
         text_b_chunks = [
             text_b[i : i + chunk_size] for i in range(0, len(text_b), chunk_size)
         ]
-        matched_chunks: list[str] = []
-        chunk_ranges: list[tuple[int, int]] = []
-        chunk_similarities: list[float] = []
-        chunk_debugs: list[ChunkDebug] = []
-        last_chunk_end_pos = -1
-
-        for chunk_index, chunk_text in enumerate(text_b_chunks):
-            elapsed = time.time() - start_time
-            remaining_time = self.time_threshold - elapsed
-            if remaining_time <= 0:
-                self._store_last_debug(chunk_debugs)
-                return MatchResult.miss(elapsed)
-
-            if chunk_index > 0:
-                # Back off slightly so a deep hit does not skip across sentences.
-                backtrack = max(
-                    CHUNK_BACKTRACK_MIN, len(chunk_text) // CHUNK_BACKTRACK_DIVISOR
-                )
-                self.last_search_end_pos = max(0, self.last_search_end_pos - backtrack)
-
-            use_last_pos = start_from_last_pos if chunk_index == 0 else True
-            chunk_result, debug_info = self._find_best_match_single(
-                chunk_text,
-                use_last_pos,
-                remaining_time,
-            )
-            if debug_info is not None:
-                chunk_debugs.append(debug_info)
-
-            if not chunk_result.found or chunk_result.similarity <= 0.0:
-                self._store_last_debug(chunk_debugs)
-                return MatchResult.miss(time.time() - start_time)
-
-            chunk_end_pos = chunk_result.end_index
-            matched_chunks.append(chunk_result.text)
-            chunk_similarities.append(chunk_result.similarity)
-            chunk_start_pos = max(0, chunk_end_pos - len(chunk_result.text) + 1)
-            chunk_ranges.append((chunk_start_pos, chunk_end_pos + 1))
-            last_chunk_end_pos = chunk_end_pos
+        walk = self._walk_chunks(text_b_chunks, start_from_last_pos, start_time)
+        if walk.aborted_at is not None:
+            self._store_last_debug(walk.debugs)
+            return MatchResult.miss(walk.aborted_at)
 
         merged_match, merged_similarity, merged_end_pos = self._merge_chunk_matches(
             text_b,
-            matched_chunks,
-            chunk_ranges,
+            walk.matched,
+            walk.ranges,
         )
         final_similarity = max(
-            sum(chunk_similarities) / len(chunk_similarities),
+            sum(walk.similarities) / len(walk.similarities),
             merged_similarity,
         )
-        final_end_pos = merged_end_pos if merged_end_pos >= 0 else last_chunk_end_pos
+        final_end_pos = merged_end_pos if merged_end_pos >= 0 else walk.last_end_pos
 
-        self._store_last_debug(chunk_debugs)
+        self._store_last_debug(walk.debugs)
         return MatchResult(
             text=merged_match,
             similarity=final_similarity,
@@ -983,14 +1045,22 @@ def run_match(
     time_threshold: float,
     chunk_size: int,
     window_width_scale: float,
+    tokenizer: Tokenizer = ENGLISH_TOKENIZER,
 ) -> MatchOutcome:
-    """Run one match and package the result; safe to call off the GUI thread."""
+    """Run one match and package the result; safe to call off the GUI thread.
+
+    ``tokenizer`` is forwarded to the underlying :class:`TextMatcher`; the
+    default is :data:`ENGLISH_TOKENIZER`. Any future CLI or HTTP front end that
+    wants to swap the word policy can pass a different implementation here
+    without touching Qt.
+    """
     matcher = TextMatcher(
         text_a,
         similarity_threshold,
         time_threshold,
         chunk_size,
         window_width_scale,
+        tokenizer=tokenizer,
     )
     result = matcher.find_best_match(text_b)
     return MatchOutcome(

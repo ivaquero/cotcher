@@ -260,6 +260,16 @@ The right side is the monitor indicator:
 
 ## 7. Configuration reference
 
+The project has three "config"-shaped surfaces and it is worth keeping them
+straight: the root **`config.toml`** file holds the 13 startup keys the user
+can edit; the **`config.py`** module loads that file, clamps every value, and
+owns the `DEFAULT_APP_CONFIG` fallback; and the **`config/`** directory holds
+the algorithm's tuning TOML (`defaults.toml` baseline + `matcher_params.toml`
+override) which is loaded by `params.py`. They share a name but not a purpose
+— a user editing startup behaviour touches only `config.toml`; a maintainer
+re-tuning the matcher touches only the `config/` directory. `QSettings`, which
+remembers UI geometry between runs, is a fourth and separate store.
+
 `config.toml` is the **only external source** of startup defaults, shipped with the
 package and holding 13 keys. Lookup order:
 
@@ -450,16 +460,18 @@ standard library `unittest` with no extra dependencies:
 uv run python -m unittest discover -s tests -t .
 ```
 
-92 cases plus one `expectedFailure`: config 29, matcher 25, controller 10, build 23,
-clipboard 5. Both `-t .` and `tests/__init__.py` are required for discovery to recurse.
+118 cases plus one `expectedFailure`: config 29, params 23, matcher 25, controller 10,
+build 26, clipboard 5. Both `-t .` and `tests/__init__.py` are required for discovery to
+recurse.
 
-Four of the five suites need no Qt at all (config, matcher, controller, build): with
-PySide6 and shiboken6 blocked through `sys.meta_path`, all of their cases still pass and
-`sys.modules` ends up with zero Qt entries. Each can therefore run on the system
-interpreter:
+All six suites need no Qt at all (config, params, matcher, controller, build, clipboard):
+with PySide6 and shiboken6 blocked through `sys.meta_path`, every one of their cases still
+passes and `sys.modules` ends up with zero Qt entries. Each can therefore run on the
+system interpreter:
 
 ```bash
 python -m unittest tests.test_config
+python -m unittest tests.test_params
 python -m unittest tests.test_matcher
 python -m unittest tests.test_controller
 ```

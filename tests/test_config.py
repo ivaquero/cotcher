@@ -315,5 +315,39 @@ class ShippedConfigTests(unittest.TestCase):
         self.assertEqual(messages, [])
 
 
+class ParamRangesSingleSourceTests(unittest.TestCase):
+    """``PARAM_RANGES`` is the one authority for the four UI-facing bounds.
+
+    ``main.py`` feeds these tuples into ``setRange`` on its spin boxes and
+    slider, and ``load_app_config`` unpacks the same values into ``_read_int``
+    / ``_read_float`` — a divergence would mean the widget ceiling and the
+    TOML clamp drift apart. Pinning the shape here is the cheapest guard
+    without pulling PySide6 into this suite.
+    """
+
+    UI_KEYS = (
+        "similarity_threshold",
+        "time_threshold",
+        "chunk_size",
+        "candidate_window_width_percent",
+    )
+
+    def test_every_ui_facing_key_has_a_range(self):
+        for key in self.UI_KEYS:
+            with self.subTest(key=key):
+                self.assertIn(key, config.PARAM_RANGES)
+                low, high = config.PARAM_RANGES[key]
+                self.assertLess(low, high)
+
+    def test_defaults_sit_inside_their_own_range(self):
+        matcher_defaults = config.DEFAULT_APP_CONFIG["matcher"]
+        for key in self.UI_KEYS:
+            low, high = config.PARAM_RANGES[key]
+            default = matcher_defaults[key]
+            with self.subTest(key=key):
+                self.assertGreaterEqual(default, low)
+                self.assertLessEqual(default, high)
+
+
 if __name__ == "__main__":
     unittest.main()

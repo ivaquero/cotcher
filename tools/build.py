@@ -184,8 +184,10 @@ def clean_unnecessary_files(dist_dir: Path = DEFAULT_DIST_DIR) -> None:
                         total_size_removed += sub_path.stat().st_size
                 shutil.rmtree(file_path)
                 removed_count += 1
-        except OSError:
-            # Skip files that cannot be removed
+        except OSError as error:
+            # Surface the miss so an antivirus or an open handle does not
+            # masquerade as a clean "nothing to remove" pass.
+            print(f"Warning: could not remove {file_path}: {error}")
             continue
 
     if removed_count > 0:

@@ -6,7 +6,7 @@
 #   2. the copy bundled into the package (written by tools/build.py --add-data)
 #
 # A key that is missing, mistyped or out of range falls back to the same-named value in
-# DEFAULT_APP_CONFIG (config.py); a notice is printed to the console. Ranges match the UI.
+# DEFAULT_APP_CONFIG (config.py); a warning is written to cotcher.log. Ranges match the UI.
 #
 # Note: these are startup defaults only. Values changed in the UI apply to the current
 # run only and are never written back here.

@@ -59,10 +59,11 @@ from matcher import (
     MatchOutcome,
     extract_highlight_tokens,
     is_word_boundary,
+    normalize_apostrophes,
     run_match,
 )
 from paste import auto_paste
-from paths import resolve_asset_path
+from paths import read_text_file, resolve_asset_path
 
 logger = logging.getLogger(f"{LOGGER_NAME}.main")
 
@@ -135,6 +136,17 @@ def _build_spin_group(
     return group
 
 
+def _h_layout(*items: QWidget | None) -> QHBoxLayout:
+    """Build a horizontal row; None inserts a stretch at that position."""
+    layout = QHBoxLayout()
+    for item in items:
+        if item is None:
+            layout.addStretch()
+        else:
+            layout.addWidget(item)
+    return layout
+
+
 class MainWindow(QMainWindow):
     """Main window."""
 
@@ -151,7 +163,6 @@ class MainWindow(QMainWindow):
         ]
         self.auto_paste_enabled = self.config["ui"]["auto_paste_enabled"]
         self.always_on_top_enabled = self.config["ui"]["always_on_top"]
-
         # Initialize persistent settings
         self.settings = QSettings("Cotcher", "TextMatcher")
         stored_directory = self.settings.value("last_directory", "")
@@ -162,7 +173,6 @@ class MainWindow(QMainWindow):
         self.match_debounce_timer.setSingleShot(True)
         self.match_debounce_timer.setInterval(self.config["runtime"]["match_debounce"])
         self.match_debounce_timer.timeout.connect(self.delayed_match)
-
         # One match at a time, off the GUI thread: a long text B used to freeze
         # the window for seconds. A request arriving mid-run replaces the pending
         # one, so a burst of edits costs a single extra pass instead of a backlog.
@@ -174,12 +184,10 @@ class MainWindow(QMainWindow):
         self.match_in_flight = False
         self.pending_text_b: str | None = None
         self.shutting_down = False
-
         # Policy lives in the controller: which of the status lines to show, when
         # to highlight, when to copy and when to paste. It holds no state, so the
         # two actions it needs are handed over per run.
         self.match_controller = MatchController()
-
         self.init_ui()
         self.apply_always_on_top(self.always_on_top_enabled)
         self.setup_clipboard_monitor()
@@ -188,22 +196,14 @@ class MainWindow(QMainWindow):
         """Initialize the UI - sectioned layout."""
         self.setWindowTitle("Cotcher - Text Matcher")
         window_config = self.config["window"]
-        self.setGeometry(
-            100,
-            100,
-            window_config["width"],
-            window_config["height"],
-        )
+        self.setGeometry(100, 100, window_config["width"], window_config["height"])
         self.setMinimumSize(window_config["min_width"], window_config["min_height"])
         self.move_to_desktop_right()
-
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
-
         main_layout = QVBoxLayout(central_widget)
         main_layout.setContentsMargins(8, 8, 8, 8)
         main_layout.setSpacing(8)
-
         # Top to bottom: file selection, parameters, content, status bar
         self._build_file_section(main_layout)
         self._build_parameter_section(main_layout)
@@ -219,7 +219,6 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
         file_layout.addWidget(self.file_path_label, 1)
-
         self.select_file_btn = QPushButton("Select Reference File")
         self.select_file_btn.clicked.connect(self.select_file)
         file_layout.addWidget(self.select_file_btn)
@@ -229,43 +228,40 @@ class MainWindow(QMainWindow):
         """Parameter section: flow layout so it wraps in narrow windows."""
         params_widget = QWidget()
         params_layout = FlowLayout(params_widget, margin=0, hspacing=8, vspacing=6)
+        spin_specs = {
+            "similarity": ("Similarity:", "similarity_threshold", 100, 50, "%", 1),
+            "time": ("Timeout:", "time_threshold", 1, 50, "", 0),
+            "chunk_size": ("Chunk:", "chunk_size", 1, 60, "", 50),
+        }
 
-        sim_lo, sim_hi = PARAM_RANGES["similarity_threshold"]
-        self.similarity_spinbox = QSpinBox()
-        self.similarity_spinbox.setRange(int(sim_lo * 100), int(sim_hi * 100))
-        self.similarity_spinbox.setValue(int(self.similarity_threshold * 100))
-        self.similarity_spinbox.valueChanged.connect(self.on_similarity_changed)
-        self.similarity_spinbox.setFixedWidth(50)
-        params_layout.addWidget(
-            _build_spin_group("Similarity:", self.similarity_spinbox, suffix_text="%")
+        def add_spin(key: str, value: int, slot: object) -> QSpinBox:
+            label, range_key, scale, width, suffix, step = spin_specs[key]
+            lo, hi = PARAM_RANGES[range_key]
+            spin = QSpinBox()
+            spin.setRange(int(lo * scale), int(hi * scale))
+            spin.setValue(value)
+            if step:
+                spin.setSingleStep(step)
+            spin.valueChanged.connect(slot)
+            spin.setFixedWidth(width)
+            setattr(self, f"{key}_spinbox", spin)
+            params_layout.addWidget(_build_spin_group(label, spin, suffix_text=suffix))
+            return spin
+
+        similar = add_spin(
+            "similarity",
+            round(self.similarity_threshold * 100),
+            self.on_similarity_changed,
         )
-
-        time_lo, time_hi = PARAM_RANGES["time_threshold"]
-        self.time_spinbox = QSpinBox()
-        self.time_spinbox.setRange(int(time_lo), int(time_hi))
-        self.time_spinbox.setValue(int(self.time_threshold))
-        self.time_spinbox.valueChanged.connect(self.on_time_changed)
-        self.time_spinbox.setFixedWidth(50)
-        params_layout.addWidget(_build_spin_group("Timeout:", self.time_spinbox))
-
-        chunk_lo, chunk_hi = PARAM_RANGES["chunk_size"]
-        self.chunk_size_spinbox = QSpinBox()
-        self.chunk_size_spinbox.setRange(int(chunk_lo), int(chunk_hi))
-        self.chunk_size_spinbox.setValue(self.chunk_size)
-        self.chunk_size_spinbox.setSingleStep(50)
-        self.chunk_size_spinbox.valueChanged.connect(self.on_chunk_size_changed)
-        self.chunk_size_spinbox.setFixedWidth(60)
-        params_layout.addWidget(_build_spin_group("Chunk:", self.chunk_size_spinbox))
-
+        add_spin("time", round(self.time_threshold), self.on_time_changed)
+        add_spin("chunk_size", self.chunk_size, self.on_chunk_size_changed)
         # Give every parameter control the same height so a row shares one center line
-        param_control_height = self.similarity_spinbox.sizeHint().height()
-
+        param_control_height = similar.sizeHint().height()
         window_width_widget = QWidget()
         window_width_layout = QHBoxLayout(window_width_widget)
         window_width_layout.setContentsMargins(0, 0, 0, 0)
         window_width_layout.setSpacing(4)
         window_width_layout.addWidget(QLabel("Win%:"))
-
         win_lo, win_hi = PARAM_RANGES["candidate_window_width_percent"]
         self.candidate_window_width_slider = QSlider(Qt.Orientation.Horizontal)
         self.candidate_window_width_slider.setRange(int(win_lo), int(win_hi))
@@ -278,15 +274,12 @@ class MainWindow(QMainWindow):
         self.candidate_window_width_slider.setFixedWidth(120)
         self.candidate_window_width_slider.setFixedHeight(param_control_height)
         window_width_layout.addWidget(self.candidate_window_width_slider)
-
         self.candidate_window_width_value_label = QLabel(
             f"{self.candidate_window_width_percent}%"
         )
         self.candidate_window_width_value_label.setFixedWidth(40)
         window_width_layout.addWidget(self.candidate_window_width_value_label)
-
         params_layout.addWidget(window_width_widget)
-
         self.always_on_top_checkbox = QCheckBox("Always on top")
         self.always_on_top_checkbox.setChecked(self.always_on_top_enabled)
         self.always_on_top_checkbox.stateChanged.connect(self.on_always_on_top_changed)
@@ -297,10 +290,8 @@ class MainWindow(QMainWindow):
         """Middle section: draggable splitter, input on top, result below."""
         content_splitter = QSplitter(Qt.Orientation.Vertical)
         content_splitter.setChildrenCollapsible(False)
-
         content_splitter.addWidget(self._build_input_pane())
         content_splitter.addWidget(self._build_result_pane())
-
         content_splitter.setStretchFactor(0, 1)
         content_splitter.setStretchFactor(1, 1)
         main_layout.addWidget(content_splitter, 1)
@@ -311,15 +302,9 @@ class MainWindow(QMainWindow):
         input_layout = QVBoxLayout(input_widget)
         input_layout.setContentsMargins(0, 0, 0, 0)
         input_layout.setSpacing(6)
-
-        text_b_header_layout = QHBoxLayout()
         text_b_label = QLabel("Input Text:")
         self.text_b_length_label = QLabel("Length: 0")
-        text_b_header_layout.addWidget(text_b_label)
-        text_b_header_layout.addStretch()
-        text_b_header_layout.addWidget(self.text_b_length_label)
-        input_layout.addLayout(text_b_header_layout)
-
+        input_layout.addLayout(_h_layout(text_b_label, None, self.text_b_length_label))
         self.text_b_edit = QTextEdit()
         self.text_b_edit.setPlaceholderText("Type or paste text to match...")
         self.text_b_edit.textChanged.connect(self.on_text_b_changed)
@@ -327,13 +312,9 @@ class MainWindow(QMainWindow):
             QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding
         )
         input_layout.addWidget(self.text_b_edit, 1)
-
-        input_action_layout = QHBoxLayout()
-        input_action_layout.addStretch()
         self.match_button = QPushButton("Match Now")
         self.match_button.clicked.connect(self.manual_match)
-        input_action_layout.addWidget(self.match_button)
-        input_layout.addLayout(input_action_layout)
+        input_layout.addLayout(_h_layout(None, self.match_button))
         return input_widget
 
     def _build_result_pane(self) -> QWidget:
@@ -342,10 +323,7 @@ class MainWindow(QMainWindow):
         result_layout = QVBoxLayout(result_widget)
         result_layout.setContentsMargins(0, 0, 0, 0)
         result_layout.setSpacing(6)
-
-        result_header_layout = QHBoxLayout()
-        result_header_layout.addWidget(QLabel("Match Result:"))
-        result_header_layout.addStretch()
+        result_header_layout = _h_layout(QLabel("Match Result:"), None)
         self.auto_paste_checkbox = QCheckBox("Auto paste")
         self.auto_paste_checkbox.setChecked(self.auto_paste_enabled)
         self.auto_paste_checkbox.stateChanged.connect(self.on_auto_paste_changed)
@@ -354,7 +332,6 @@ class MainWindow(QMainWindow):
         self.copy_button.clicked.connect(self.manual_copy_text_c)
         result_header_layout.addWidget(self.copy_button)
         result_layout.addLayout(result_header_layout)
-
         self.result_text_edit = QTextEdit()
         self.result_text_edit.setReadOnly(True)
         self.result_text_edit.setPlaceholderText("Matched text will appear here...")
@@ -369,19 +346,16 @@ class MainWindow(QMainWindow):
         status_bar_layout = QHBoxLayout()
         status_bar_layout.setContentsMargins(0, 0, 0, 0)
         status_bar_layout.setSpacing(8)
-
         self.status_label = QLabel("Status: Waiting for input...")
         self.status_label.setSizePolicy(
             QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred
         )
         status_bar_layout.addWidget(self.status_label, 1)
-
         self.clipboard_state_label = QLabel()
         self.clipboard_state_label.setSizePolicy(
             QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred
         )
         status_bar_layout.addWidget(self.clipboard_state_label, 0)
-
         main_layout.addLayout(status_bar_layout)
 
     def move_to_desktop_right(self) -> None:
@@ -389,7 +363,6 @@ class MainWindow(QMainWindow):
         screen = QGuiApplication.primaryScreen()
         if screen is None:
             return
-
         available_rect = screen.availableGeometry()
         right_margin = self.config["window"]["right_margin"]
         x = available_rect.right() - self.width() - right_margin
@@ -403,7 +376,6 @@ class MainWindow(QMainWindow):
         """Update the clipboard monitor status indicator."""
         if not hasattr(self, "clipboard_state_label"):
             return
-
         if (
             hasattr(self, "clipboard_monitor")
             and self.clipboard_monitor.timer.isActive()
@@ -413,7 +385,6 @@ class MainWindow(QMainWindow):
                 "color: #15803d; font-weight: 600;"
             )
             return
-
         self.clipboard_state_label.setText("● Clipboard monitor stopped")
         self.clipboard_state_label.setStyleSheet("color: #6b7280; font-weight: 600;")
 
@@ -430,14 +401,12 @@ class MainWindow(QMainWindow):
         """Copy the result text and suppress the self-copy echo from re-detection."""
         if not text_c:
             return
-
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.set_clipboard_text(
                 text_c,
                 suppress_next_detect=True,
             )
             return
-
         clipboard = QApplication.clipboard()
         if clipboard is not None:
             clipboard.setText(text_c)
@@ -445,12 +414,7 @@ class MainWindow(QMainWindow):
     def select_file(self) -> None:
         """Select a text file."""
         # Default to the last used directory, falling back to the application directory
-        default_dir = (
-            self.last_directory
-            if self.last_directory
-            else QApplication.applicationDirPath()
-        )
-
+        default_dir = self.last_directory or QApplication.applicationDirPath()
         file_path, _ = QFileDialog.getOpenFileName(
             self,
             "Select Text File",
@@ -462,21 +426,19 @@ class MainWindow(QMainWindow):
             file_dir = os.path.dirname(file_path)
             self.last_directory = file_dir
             self.settings.setValue("last_directory", file_dir)
-
             self.load_file(file_path)
 
     def load_file(self, file_path: str) -> bool:
         """Load the text file at the given path."""
         try:
-            with open(file_path, encoding="utf-8") as f:
-                file_content = f.read()
+            file_content = read_text_file(file_path)
             self.text_a_content = file_content
             # Show the file name rather than the full path
             file_name = os.path.basename(file_path)
             self.file_path_label.setText(f"Reference Text: {file_name}")
             self.status_label.setText("Status: File loaded successfully")
             return True
-        except (OSError, UnicodeDecodeError) as e:
+        except OSError as e:
             QMessageBox.critical(self, "Error", f"Failed to read file: {e!s}")
             self.status_label.setText("Status: File load failed")
             return False
@@ -492,21 +454,41 @@ class MainWindow(QMainWindow):
         text_b = self.text_b_edit.toPlainText()
         self.text_b_length_label.setText(f"Length: {len(text_b)}")
 
+    def _schedule_rematch(self) -> None:
+        """Re-run the current text B after a parameter change.
+
+        Without this the result pane keeps showing a verdict reached under the
+        old threshold or chunk size until the user edits the text again.
+        """
+        if not self.text_a_content:
+            return
+        if not hasattr(self, "text_b_edit"):
+            return
+        if not self.text_b_edit.toPlainText().strip():
+            return
+        self.match_debounce_timer.start()
+
     def on_similarity_changed(self, value: int) -> None:
         """The similarity threshold changed."""
         self.similarity_threshold = value / 100.0
+        self._schedule_rematch()
 
     def on_time_changed(self, value: int) -> None:
         """The timeout threshold changed."""
         self.time_threshold = value
+        self._schedule_rematch()
 
     def on_chunk_size_changed(self, value: int) -> None:
+        """The chunk size changed."""
         self.chunk_size = value
+        self._schedule_rematch()
 
     def on_candidate_window_width_changed(self, value: int) -> None:
+        """The candidate window width changed."""
         self.candidate_window_width_percent = value
         if hasattr(self, "candidate_window_width_value_label"):
             self.candidate_window_width_value_label.setText(f"{value}%")
+        self._schedule_rematch()
 
     def apply_always_on_top(self, enabled: bool) -> None:
         """Apply the always-on-top window flag."""
@@ -542,17 +524,17 @@ class MainWindow(QMainWindow):
         if not text_b:
             QMessageBox.warning(self, "Warning", "Please enter text to match first!")
             return
-
         if not self.text_a_content:
             QMessageBox.warning(
                 self, "Warning", "Please select a reference text file first!"
             )
             return
-
         self.perform_match(text_b)
 
     def perform_match(self, text_b: str) -> None:
         """Request a match, keeping only the newest request while one is running."""
+        if self.shutting_down:
+            return
         if self.match_in_flight:
             self.pending_text_b = text_b
             return
@@ -560,6 +542,8 @@ class MainWindow(QMainWindow):
 
     def start_match(self, text_b: str) -> None:
         """Hand one match to the thread pool so the window stays responsive."""
+        if self.shutting_down:
+            return
         self.match_in_flight = True
         self.status_label.setText("Status: Matching...")
         task = MatchTask(
@@ -580,19 +564,16 @@ class MainWindow(QMainWindow):
         self.match_in_flight = False
         if self.shutting_down:
             return
-
         pending = self.pending_text_b
         self.pending_text_b = None
         if pending is not None:
             # A newer text B arrived while this one ran; it supersedes the result
             self.start_match(pending)
             return
-
         if not isinstance(outcome, MatchOutcome):
             QMessageBox.critical(self, "Error", f"Matching failed:\n{outcome!s}")
             self.status_label.setText("Status: Match failed")
             return
-
         self.apply_match_outcome(outcome)
 
     def apply_match_outcome(self, outcome: MatchOutcome) -> None:
@@ -627,29 +608,23 @@ class MainWindow(QMainWindow):
         cursor.select(QTextCursor.SelectionType.Document)
         normal_format = QTextCharFormat()
         cursor.setCharFormat(normal_format)
-
         # Set up the red highlight format
         format_red = QTextCharFormat()
         format_red.setForeground(QColor("red"))
         format_red.setFontWeight(QFont.Weight.Bold)
-
         # English mode: ASCII words only (contractions such as don't are supported).
         # The token definition lives in matcher, not here, so the highlighter and
         # the algorithm can never drift apart on what counts as a word.
         b_words = extract_highlight_tokens(text_b)
-
-        # Look up every matching word in text C
-        text_c_lower = text_c.lower()
-
+        # Look up every matching word in text C. Fold curly apostrophes onto
+        # the ASCII one so "don’t" in the document matches "don't" in text B;
+        # the fold is one character for one, so the offsets stay valid.
+        text_c_lower = normalize_apostrophes(text_c).lower()
         # Highlight every matching word
         for word in b_words:
             word_lower = word.lower()
             start_pos = 0
-            while True:
-                start_pos = text_c_lower.find(word_lower, start_pos)
-                if start_pos == -1:
-                    break
-
+            while (start_pos := text_c_lower.find(word_lower, start_pos)) != -1:
                 # Check for whole-word boundaries
                 if is_word_boundary(text_c, start_pos, start_pos + len(word)):
                     # Highlight this word
@@ -660,7 +635,6 @@ class MainWindow(QMainWindow):
                         len(word),
                     )
                     cursor.setCharFormat(format_red)
-
                 # Keep looking for the next match
                 start_pos += 1
 
@@ -675,13 +649,16 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """Close event."""
+        # Stop the debounce timer first: a callback queued by the last keystroke
+        # would otherwise fire after shutting_down is set and hand a task to a
+        # pool that is already being drained.
+        self.match_debounce_timer.stop()
         # Stop the clipboard monitor and refresh the status label so the
         # grey "stopped" branch actually reflects what just happened, even
         # if the window is only moments from tearing down.
         if hasattr(self, "clipboard_monitor"):
             self.clipboard_monitor.stop()
             self.update_clipboard_state_label()
-
         # Detach the result slot and drain the pool before the widgets go away.
         # A run in flight blocks here, but only for as long as its own timeout,
         # which is what the frozen window used to cost anyway.
@@ -696,20 +673,21 @@ def main() -> None:
     """Entry point."""
     configure_logging()
     app = QApplication(sys.argv)
-
     # Set the application style
     app.setStyle("Fusion")
-
-    icon_path = resolve_asset_path(os.path.join("assets", "icon.svg"))
-    if os.path.exists(icon_path):
+    # Prefer a raster icon: a frozen build may not carry Qt's SVG image plugin,
+    # and a null QIcon would leave the window iconless with no visible error.
+    for icon_name in ("icon.ico", "icon.icns", "icon.svg"):
+        icon_path = resolve_asset_path(os.path.join("assets", icon_name))
+        if not os.path.exists(icon_path):
+            continue
         app_icon = QIcon(icon_path)
         if not app_icon.isNull():
             app.setWindowIcon(app_icon)
-
+            break
     # Create and show the main window
     window = MainWindow()
     window.show()
-
     sys.exit(app.exec())
 
 

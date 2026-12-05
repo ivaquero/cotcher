@@ -96,7 +96,6 @@ class FlowLayout(QLayout):
         x = effective_rect.x()
         y = effective_rect.y()
         line_height = 0
-
         for item in self._item_list:
             widget = item.widget()
             if widget is None:
@@ -117,20 +116,16 @@ class FlowLayout(QLayout):
                     QSizePolicy.ControlType.PushButton,
                     Qt.Orientation.Vertical,
                 )
-
             next_x = x + item.sizeHint().width() + space_x
             if next_x - space_x > effective_rect.right() and line_height > 0:
                 x = effective_rect.x()
                 y = y + line_height + space_y
                 next_x = x + item.sizeHint().width() + space_x
                 line_height = 0
-
             if not test_only:
                 item.setGeometry(QRect(QPoint(x, y), item.sizeHint()))
-
             x = next_x
             line_height = max(line_height, item.sizeHint().height())
-
         return y + line_height - rect.y() + bottom
 
     def _smart_spacing(self, pm: QStyle.PixelMetric) -> int:

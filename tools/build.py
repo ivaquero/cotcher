@@ -52,83 +52,48 @@ def analyze_dist_size(dist_dir: Path = DEFAULT_DIST_DIR) -> None:
     """Measure the dist directory and print size optimization hints."""
     if not dist_dir.exists():
         return
-
     print("\nAnalyzing dist directory size...")
-
-    total_size = 0
-    file_sizes = []
-
-    # Accumulate the total size and collect per-file information
-    for file_path in dist_dir.rglob("*"):
-        if file_path.is_file():
-            size = file_path.stat().st_size
-            total_size += size
-            file_sizes.append((file_path, size))
-
-    # Sort by size, largest first
+    file_sizes = [
+        (path, path.stat().st_size) for path in dist_dir.rglob("*") if path.is_file()
+    ]
     file_sizes.sort(key=lambda x: x[1], reverse=True)
-
+    total_size = sum(size for _, size in file_sizes)
     print(f"Total dist size: {total_size / (1024 * 1024):.1f} MB")
     print("\nLargest files:")
-
-    # List the ten largest files
     for i, (file_path, size) in enumerate(file_sizes[:10]):
-        size_mb = size / (1024 * 1024)
         rel_path = file_path.relative_to(dist_dir)
-        print(f"{i + 1:2d}. {rel_path} - {size_mb:.1f} MB")
-
-    # Print optimization hints
+        print(f"{i + 1:2d}. {rel_path} - {size / (1024 * 1024):.1f} MB")
     print("\nOptimization suggestions:")
-
-    # Check for oversized scientific libraries
-    large_libs = [
-        path
+    libraries = ("numpy", "scipy", "pandas", "matplotlib", "tensorflow", "torch")
+    if any(
+        size > 5 * 1024 * 1024 and any(lib in str(path) for lib in libraries)
         for path, size in file_sizes
-        if size > 5 * 1024 * 1024
-        and any(
-            lib in str(path)
-            for lib in ["numpy", "scipy", "pandas", "matplotlib", "tensorflow", "torch"]
-        )
-    ]
-    if large_libs:
+    ):
         print("- Consider excluding large scientific libraries if not needed")
-
-    # Check for debug symbol files
-    debug_files = [
-        path for path, size in file_sizes if str(path).endswith((".pdb", ".dSYM"))
+    if debug_count := sum(str(p).endswith((".pdb", ".dSYM")) for p, _ in file_sizes):
+        print(f"- Found {debug_count} debug symbol files that can be removed")
+    # Match whole path components and suffixes only: a substring test would flag
+    # legitimate libraries such as "Qt6Test.dll" or "libQt6Core.dylib".
+    dir_names = "__pycache__ test tests doc docs example examples demo demos"
+    dirs = set(dir_names.split())
+    unnecessary = [
+        p
+        for p, _ in file_sizes
+        if p.suffix.lower() in (".pyc", ".pyo")
+        or any(part.lower() in dirs for part in p.parts)
     ]
-    if debug_files:
-        print(f"- Found {len(debug_files)} debug symbol files that can be removed")
+    if unnecessary:
+        print(f"- Found {len(unnecessary)} potentially unnecessary files")
 
-    # Check for likely unnecessary files. Match whole path components and suffixes
-    # only: a substring test would flag legitimate libraries whose names merely
-    # contain one of these words (e.g. "Qt6Test.dll", "libQt6Core.dylib").
-    unnecessary_components = {
-        "__pycache__",
-        "test",
-        "tests",
-        "doc",
-        "docs",
-        "example",
-        "examples",
-        "demo",
-        "demos",
-    }
-    unnecessary_suffixes = (".pyc", ".pyo")
-    unnecessary_files = [
-        path
-        for path, size in file_sizes
-        if path.suffix.lower() in unnecessary_suffixes
-        or any(part.lower() in unnecessary_components for part in path.parts)
-    ]
-    if unnecessary_files:
-        print(f"- Found {len(unnecessary_files)} potentially unnecessary files")
+
+def _is_env_flag_enabled(name: str) -> bool:
+    """Whether an opt-in environment flag is explicitly enabled."""
+    return os.getenv(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _is_dist_cleanup_enabled() -> bool:
     """Whether removing leftover dist files is explicitly enabled."""
-    value = os.getenv(DIST_CLEAN_ENABLED_ENV, "").strip().lower()
-    return value in {"1", "true", "yes", "on"}
+    return _is_env_flag_enabled(DIST_CLEAN_ENABLED_ENV)
 
 
 def clean_unnecessary_files(dist_dir: Path = DEFAULT_DIST_DIR) -> None:
@@ -142,54 +107,37 @@ def clean_unnecessary_files(dist_dir: Path = DEFAULT_DIST_DIR) -> None:
     """
     if not dist_dir.exists():
         return
-
-    # Never-loaded leftovers. Extension modules and shared libraries are
-    # deliberately absent: one-file builds pack them into the archive, and
-    # one-dir builds need them on disk next to the executable.
-    patterns_to_remove = [
-        "__pycache__",
-        "*.dist-info",
-        "*.egg-info",
-        "*.dSYM",
-        "*.pdb",
-        "*.pyc",
-        "*.pyo",
-    ]
-    targets = [
-        path for pattern in patterns_to_remove for path in dist_dir.rglob(pattern)
-    ]
+    # Never-loaded leftovers; extension modules and shared libraries stay because
+    # one-file builds pack them and one-dir builds need them on disk.
+    pattern_text = "__pycache__ *.dist-info *.egg-info *.dSYM *.pdb *.pyc *.pyo"
+    patterns = pattern_text.split()
+    targets = [path for pattern in patterns for path in dist_dir.rglob(pattern)]
     if not targets:
         return
-
     if not _is_dist_cleanup_enabled():
         print(f"Found {len(targets)} unnecessary files in dist (report only)")
         for path in targets:
             print(f"  would remove: {path}")
         print(f"Set {DIST_CLEAN_ENABLED_ENV}=1 to remove them")
         return
-
     removed_count = 0
     total_size_removed = 0
-
     for file_path in targets:
         try:
             if file_path.is_file():
                 total_size_removed += file_path.stat().st_size
                 file_path.unlink()
-                removed_count += 1
             elif file_path.is_dir():
-                # Add up the directory size before removing it
-                for sub_path in file_path.rglob("*"):
-                    if sub_path.is_file():
-                        total_size_removed += sub_path.stat().st_size
+                total_size_removed += sum(
+                    p.stat().st_size for p in file_path.rglob("*") if p.is_file()
+                )
                 shutil.rmtree(file_path)
-                removed_count += 1
+            else:
+                continue
+            removed_count += 1
         except OSError as error:
-            # Surface the miss so an antivirus or an open handle does not
-            # masquerade as a clean "nothing to remove" pass.
+            # Surface the miss so an open handle cannot masquerade as a clean pass.
             print(f"Warning: could not remove {file_path}: {error}")
-            continue
-
     if removed_count > 0:
         size_mb = total_size_removed / (1024 * 1024)
         print(f"Removed {removed_count} unnecessary files ({size_mb:.1f} MB) from dist")
@@ -202,10 +150,8 @@ def run_command(cmd: list[str], error_prefix: str) -> bool:
         return True
 
     print(error_prefix)
-    if result.stdout:
-        print(result.stdout)
-    if result.stderr:
-        print(result.stderr)
+    for stream in filter(None, (result.stdout, result.stderr)):
+        print(stream)
     return False
 
 
@@ -213,7 +159,6 @@ def prepare_macos_icon_icns() -> str | None:
     """Generate the macOS .icns from assets/icon.svg when possible."""
     if platform.system() != "Darwin":
         return None
-
     if not MACOS_SVG_ICON_PATH.exists() and MACOS_ICNS_ICON_PATH.exists():
         return str(MACOS_ICNS_ICON_PATH)
     if not MACOS_SVG_ICON_PATH.exists():
@@ -222,59 +167,36 @@ def prepare_macos_icon_icns() -> str | None:
             "Using PyInstaller default macOS icon."
         )
         return None
-
-    missing_tools = [
-        tool for tool in ["rsvg-convert", "iconutil"] if shutil.which(tool) is None
-    ]
-    if missing_tools:
+    missing = [t for t in ("rsvg-convert", "iconutil") if shutil.which(t) is None]
+    if missing:
         print(
             "Warning: missing tools for macOS icon generation ("
-            + ", ".join(missing_tools)
+            + ", ".join(missing)
             + "). Using PyInstaller default macOS icon."
         )
         return None
-
     iconset_dir = Path("build/icon.iconset")
     if iconset_dir.exists():
         shutil.rmtree(iconset_dir)
     iconset_dir.mkdir(parents=True, exist_ok=True)
-
+    sizes = (16, 32, 128, 256, 512)
     icon_sizes = [
-        ("icon_16x16.png", 16),
-        ("icon_16x16@2x.png", 32),
-        ("icon_32x32.png", 32),
-        ("icon_32x32@2x.png", 64),
-        ("icon_128x128.png", 128),
-        ("icon_128x128@2x.png", 256),
-        ("icon_256x256.png", 256),
-        ("icon_256x256@2x.png", 512),
-        ("icon_512x512.png", 512),
-        ("icon_512x512@2x.png", 1024),
+        (f"icon_{n}x{n}{suffix}.png", px)
+        for n in sizes
+        for suffix, px in zip(("", "@2x"), (n, n * 2))
     ]
-
+    err = "Warning: failed to render macOS icon PNG. Using default macOS icon:"
     for filename, size in icon_sizes:
-        output_path = iconset_dir / filename
-        if not run_command(
-            [
-                "rsvg-convert",
-                "-w",
-                str(size),
-                "-h",
-                str(size),
-                str(MACOS_SVG_ICON_PATH),
-                "-o",
-                str(output_path),
-            ],
-            "Warning: failed to render macOS icon PNG. Using default macOS icon:",
-        ):
+        output = iconset_dir / filename
+        args = ["rsvg-convert", "-w", str(size), "-h", str(size)]
+        args += [str(MACOS_SVG_ICON_PATH), "-o", str(output)]
+        if not run_command(args, err):
             return None
-
     if not run_command(
         ["iconutil", "-c", "icns", str(iconset_dir), "-o", str(MACOS_ICNS_ICON_PATH)],
         "Warning: failed to build .icns icon. Using PyInstaller default macOS icon:",
     ):
         return None
-
     print(f"Prepared macOS app icon: {MACOS_ICNS_ICON_PATH}")
     return str(MACOS_ICNS_ICON_PATH)
 
@@ -317,15 +239,13 @@ def embed_author_signature_in_artifacts() -> None:
 
 def _is_windows_sign_enabled() -> bool:
     """Whether Windows Authenticode signing is explicitly enabled."""
-    value = os.getenv(WINDOWS_SIGN_ENABLED_ENV, "").strip().lower()
-    return value in {"1", "true", "yes", "on"}
+    return _is_env_flag_enabled(WINDOWS_SIGN_ENABLED_ENV)
 
 
 def sign_windows_executable() -> bool:
     """Sign dist/cotcher.exe with signtool when signing is enabled."""
     if platform.system() != "Windows":
         return True
-
     if not _is_windows_sign_enabled():
         print(
             "Skipping Windows code signing "
@@ -337,9 +257,7 @@ def sign_windows_executable() -> bool:
     if not exe_path.exists():
         print(f"Error: executable to sign not found: {exe_path}")
         return False
-
     signtool = os.getenv(WINDOWS_SIGNTOOL_ENV, "").strip() or "signtool"
-
     cert_file = os.getenv(WINDOWS_CERT_FILE_ENV, "").strip()
     cert_sha1 = os.getenv(WINDOWS_CERT_SHA1_ENV, "").strip()
     cert_password = os.getenv(WINDOWS_CERT_PASSWORD_ENV, "")
@@ -354,17 +272,14 @@ def sign_windows_executable() -> bool:
         return False
 
     cmd = [signtool, "sign", "/fd", "SHA256", "/td", "SHA256"]
-
     if cert_file:
-        cmd.extend(["/f", cert_file])
+        cmd += ["/f", cert_file]
         if cert_password:
-            cmd.extend(["/p", cert_password])
+            cmd += ["/p", cert_password]
     else:
-        cmd.extend(["/sha1", cert_sha1])
-
+        cmd += ["/sha1", cert_sha1]
     if timestamp_url:
-        cmd.extend(["/tr", timestamp_url])
-
+        cmd += ["/tr", timestamp_url]
     cmd.append(str(exe_path))
 
     print(f"Signing Windows executable: {exe_path}")
@@ -376,12 +291,9 @@ def sign_windows_executable() -> bool:
 
     if result.returncode != 0:
         print("Windows signing failed:")
-        if result.stdout:
-            print(result.stdout)
-        if result.stderr:
-            print(result.stderr)
+        for stream in filter(None, (result.stdout, result.stderr)):
+            print(stream)
         return False
-
     print("Windows executable signed successfully.")
     return True
 
@@ -389,152 +301,87 @@ def sign_windows_executable() -> bool:
 def build_executable() -> bool:
     """Build the executable with size optimization flags."""
     print("Starting build executable...")
-
     # Base PyInstaller command with size optimization flags
-    data_separator = ";" if platform.system() == "Windows" else ":"
-
-    base_cmd = [
-        sys.executable,
-        "-m",
-        "PyInstaller",
-        "main.py",
-        "--name=cotcher",
-        "--windowed",
-        "--onefile",
-        "--clean",
-        "--noconfirm",
-        # Keep the generated .spec inside build/ instead of dropping it in the root.
-        "--specpath=build",
-        "--strip",
-        "--optimize=2",
-        "--noupx",
-        f"--add-data={MACOS_SVG_ICON_PATH}{data_separator}assets",
-        f"--add-data={APP_CONFIG_PATH}{data_separator}.",
-        f"--add-data={MATCHER_PARAMS_PATH}{data_separator}config",
-        f"--add-data={MATCHER_DEFAULTS_PATH}{data_separator}config",
-    ]
+    system = platform.system()
+    data_separator = ";" if system == "Windows" else ":"
+    base_cmd = [sys.executable, "-m", "PyInstaller", "main.py", "--name=cotcher"]
+    base_cmd += ["--windowed", "--onefile", "--clean", "--noconfirm"]
+    # Keep the generated .spec inside build/ instead of dropping it in the root.
+    base_cmd += ["--specpath=build", "--strip", "--optimize=2", "--noupx"]
+    # Bundle every icon form: the runtime prefers a raster icon because a frozen
+    # build may lack Qt's SVG image plugin, and the raster file has to be inside
+    # the archive for that fallback to exist.
+    for icon_asset in (
+        MACOS_SVG_ICON_PATH,
+        WINDOWS_ICO_ICON_PATH,
+        MACOS_ICNS_ICON_PATH,
+    ):
+        if icon_asset.is_file():
+            base_cmd += [f"--add-data={icon_asset}{data_separator}assets"]
+    base_cmd += [f"--add-data={APP_CONFIG_PATH}{data_separator}."]
+    base_cmd += [f"--add-data={MATCHER_PARAMS_PATH}{data_separator}config"]
+    base_cmd += [f"--add-data={MATCHER_DEFAULTS_PATH}{data_separator}config"]
 
     # Platform-specific flags
-    if platform.system() == "Darwin":
-        macos_icon_path = prepare_macos_icon_icns()
-        cmd = [*base_cmd, "--osx-bundle-identifier=com.cotcher.app"]
-        if macos_icon_path:
-            cmd.append(f"--icon={macos_icon_path}")
-    elif platform.system() == "Windows":
-        windows_icon_path = prepare_windows_icon_ico()
-        if windows_icon_path:
-            print(f"Using Windows executable icon: {windows_icon_path}")
-        cmd = (
-            [*base_cmd, f"--icon={windows_icon_path}"]
-            if windows_icon_path
-            else base_cmd
-        )
-    else:
-        cmd = base_cmd
-
+    icon_path = None
+    cmd = [*base_cmd]
+    if system == "Darwin":
+        icon_path = prepare_macos_icon_icns()
+        cmd.append("--osx-bundle-identifier=com.cotcher.app")
+    elif system == "Windows":
+        icon_path = prepare_windows_icon_ico()
+        if icon_path:
+            print(f"Using Windows executable icon: {icon_path}")
+    if icon_path:
+        cmd.append(f"--icon={icon_path}")
     result = subprocess.run(cmd, capture_output=True, text=True, check=False)
-
     if result.returncode != 0:
         print("Build failed:")
         print(result.stderr)
         return False
-
     print("Build successful!")
-
     embed_author_signature_in_artifacts()
-
     if not sign_windows_executable():
         return False
-
-    # Strip unnecessary files to shrink the output
+    # Strip unnecessary files, then measure the final size for optimization hints.
     clean_unnecessary_files()
-
-    # Measure the final size and report optimization feedback
     analyze_dist_size()
-
     return True
 
 
 def create_package() -> None:
-    """Create the distribution package."""
+    """Build the platform's distribution archive from dist/."""
     system = platform.system()
+    if system == "Darwin":
+        source = Path("dist/cotcher.app")
+        if not source.exists():
+            print("Error: dist/cotcher.app does not exist")
+            return
+        print("Creating macOS DMG package...")
+        cmd = ["/usr/bin/hdiutil", "create", "-volname", "Cotcher", "-srcfolder"]
+        cmd += [str(source), "-ov", "-format", "UDZO", "cotcher-macos.dmg"]
+        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            print("Created: cotcher-macos.dmg")
+        else:
+            print("DMG creation failed:")
+            print(result.stderr)
+        return
 
-    if system == "Windows":
-        create_windows_package()
-    elif system == "Darwin":
-        create_macos_package()
-    elif system == "Linux":
-        create_linux_package()
-    else:
+    spec = {
+        "Windows": ("Windows ZIP", "cotcher-windows", "zip", "dist/cotcher.exe", "zip"),
+        "Linux": ("Linux tar.gz", "cotcher-linux", "gztar", "dist/cotcher", "tar.gz"),
+    }.get(system)
+    if spec is None:
         print(f"Unsupported platform: {system}")
-
-
-def create_windows_package() -> None:
-    """Create the Windows ZIP package."""
-    print("Creating Windows ZIP package...")
-
-    # Check that the Windows executable (.exe) exists
-    exe_file = Path("dist/cotcher.exe")
-    if exe_file.exists():
-        # Archive the executable into a ZIP
-        shutil.make_archive("cotcher-windows", "zip", "dist")
-        print("Created: cotcher-windows.zip")
-    else:
-        print("Error: dist/cotcher.exe does not exist")
         return
-
-
-def create_macos_package() -> None:
-    """Create the macOS DMG image."""
-    print("Creating macOS DMG package...")
-
-    # Check that the .app bundle or the plain executable exists
-    app_dir = Path("dist/cotcher.app")
-
-    if app_dir.exists():
-        source_dir = app_dir
-    else:
-        print("Error: dist/cotcher.app or dist/cotcher does not exist")
+    label, name, fmt, exe, extension = spec
+    if not Path(exe).exists():
+        print(f"Error: {exe} does not exist")
         return
-
-    # Call hdiutil to create the DMG
-    dmg_name = "cotcher-macos.dmg"
-    result = subprocess.run(
-        [
-            "/usr/bin/hdiutil",
-            "create",
-            "-volname",
-            "Cotcher",
-            "-srcfolder",
-            str(source_dir),
-            "-ov",
-            "-format",
-            "UDZO",
-            dmg_name,
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-
-    if result.returncode == 0:
-        print(f"Created: {dmg_name}")
-    else:
-        print("DMG creation failed:")
-        print(result.stderr)
-
-
-def create_linux_package() -> None:
-    """Create the Linux tar.gz package."""
-    print("Creating Linux tar.gz package...")
-
-    exe_file = Path("dist/cotcher")
-    if not exe_file.exists():
-        print("Error: dist/cotcher does not exist")
-        return
-
-    shutil.make_archive("cotcher-linux", "gztar", "dist")
-    print("Created: cotcher-linux.tar.gz")
+    print(f"Creating {label} package...")
+    shutil.make_archive(name, fmt, "dist")
+    print(f"Created: {name}.{extension}")
 
 
 def main() -> None:
@@ -542,15 +389,12 @@ def main() -> None:
     print("Cotcher Build Tool")
     print("==================")
     os.chdir(BASE_DIR)
-
     # Remove previous build artifacts
     clean_build_files()
-
     # Build the executable
     if build_executable():
         # Create the distribution package
         create_package()
-        # build_minimal_version()
         print("\nPackaging complete!")
     else:
         print("\nPackaging failed!")

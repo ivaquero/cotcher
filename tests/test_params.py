@@ -244,6 +244,24 @@ class OverrideMergeTests(unittest.TestCase):
         self.assertEqual(merged["window"], params.DEFAULT_PARAMS["window"])
         self.assertNotIn("nonsense", merged["window"])
 
+    def test_zero_divisor_is_raised_to_one(self):
+        # A legal TOML 0 used to reach the matcher and raise ZeroDivisionError.
+        merged, messages = self._load(_override(coarse={"stride_divisor": 0}))
+        self.assertEqual(merged["coarse"]["stride_divisor"], 1)
+        self.assertTrue(any("below the minimum" in m for m in messages))
+
+    def test_zero_percent_scale_is_raised_to_one(self):
+        merged, messages = self._load(_override(scoring={"percent_scale": 0}))
+        self.assertEqual(merged["scoring"]["percent_scale"], 1.0)
+        self.assertTrue(any("below the minimum" in m for m in messages))
+
+    def test_unknown_override_key_is_reported(self):
+        # A typo must not look like a successful tuning session: the key is
+        # still dropped, but now the log says why nothing changed.
+        merged, messages = self._load({"window": {"base_mix_ratio": 0.8}})
+        self.assertEqual(merged["window"], params.DEFAULT_PARAMS["window"])
+        self.assertTrue(any("unknown key" in m for m in messages))
+
 
 class OverrideFileReadTests(unittest.TestCase):
     """_read_source is tolerant: a bad override file never raises."""
@@ -385,9 +403,7 @@ class BootstrapLoggingTests(unittest.TestCase):
         # must not add a second exception on top of the underlying failure.
         with (
             mock.patch.object(sys, "stderr", None),
-            mock.patch(
-                "config.configure_logging", side_effect=OSError("disk gone")
-            ),
+            mock.patch("config.configure_logging", side_effect=OSError("disk gone")),
         ):
             params._bootstrap_logging()  # must not raise
 

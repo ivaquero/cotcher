@@ -153,10 +153,23 @@ class Tokenizer(Protocol):
     def extract_tokens(self, text: str) -> list[str]: ...
 
 
+# Apostrophe forms are one character each, so folding them onto "'" preserves
+# every index: the highlighter can normalise text C and still use the offsets it
+# found there. A text B typed with "'" must match a document that uses "’".
+_APOSTROPHE_TRANSLATION = str.maketrans({char: "'" for char in APOSTROPHE_CHARS})
+
+
+def normalize_apostrophes(text: str) -> str:
+    """Fold every apostrophe form onto the ASCII ``'`` without changing length."""
+    return text.translate(_APOSTROPHE_TRANSLATION)
+
+
 class EnglishTokenizer:
     """ASCII letters, digits and underscores form tokens; contractions stay whole."""
 
-    _TOKEN_PATTERN = re.compile(r"[A-Za-z]+(?:'[A-Za-z]+)?")
+    # Mirrors ``is_word_char``: a token may contain digits and underscores, so
+    # the token set and the whole-word boundary test can never disagree.
+    _TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_]+(?:'[A-Za-z0-9_]+)?")
 
     def is_word_char(self, char: str) -> bool:
         """Treat only ASCII letters, digits and underscores as word characters."""
@@ -178,7 +191,7 @@ class EnglishTokenizer:
 
     def extract_tokens(self, text: str) -> list[str]:
         """Return every ASCII word token, contractions kept intact."""
-        return self._TOKEN_PATTERN.findall(text)
+        return self._TOKEN_PATTERN.findall(normalize_apostrophes(text))
 
 
 # The default policy; TextMatcher uses it unless another tokenizer is injected.
@@ -327,13 +340,37 @@ class TextMatcher:
     def _is_timeout(self, start_time: float, timeout_limit: float) -> bool:
         return (time.time() - start_time) > timeout_limit
 
+    def _window_bounds(
+        self, window_start: int, core_length: int, extra_length: int
+    ) -> tuple[int, int, int]:
+        """Return ``(opened_start, opened_end, core_end)`` for one candidate.
+
+        The context window keeps a constant length at the document edges by
+        sliding inward instead of being truncated. A truncated window is closer
+        in length to text B, and WRatio rewards that, so the tail copy of a
+        passage used to outscore an identical earlier one and could leave the
+        following chunk with no search space at all.
+        """
+        text_len = len(self.text_a)
+        core_end = min(text_len, window_start + core_length)
+        opened_length = min(
+            text_len, core_length + extra_length * CONTEXT_EXTENSION_SIDES
+        )
+        opened_start = max(0, window_start - extra_length)
+        opened_end = min(text_len, core_end + extra_length)
+        if opened_end - opened_start < opened_length:
+            if opened_start == 0:
+                opened_end = min(text_len, opened_length)
+            else:
+                opened_start = max(0, opened_end - opened_length)
+        return opened_start, opened_end, core_end
+
     def _make_window(
         self, window_start: int, core_length: int, extra_length: int
     ) -> tuple[str, int]:
-        text_a_length = len(self.text_a)
-        core_end = min(text_a_length, window_start + core_length)
-        opened_start = max(0, window_start - extra_length)
-        opened_end = min(text_a_length, core_end + extra_length)
+        opened_start, opened_end, _ = self._window_bounds(
+            window_start, core_length, extra_length
+        )
         return self.text_a[opened_start:opened_end], (opened_end - 1)
 
     def _build_length_candidates(self, plan: WindowPlan) -> list[int]:
@@ -625,6 +662,13 @@ class TextMatcher:
         contiguous_score = self._score_full_match_candidate(text_b, contiguous_match)
         contiguous_last_pos = contiguous_end - 1
 
+        # Chunks that matched *different* places concatenate into text the
+        # document does not contain. Handing that back would make the controller
+        # copy and paste a sentence text A never had, so only keep the concat
+        # branch when the joined text really occurs in text A.
+        if not contiguous_match or not concat_match or concat_match not in self.text_a:
+            return (contiguous_match, contiguous_score, contiguous_last_pos)
+
         concat_gap = abs(len(concat_match) - len(text_b))
         contiguous_gap = abs(len(contiguous_match) - len(text_b))
         length_tolerance = max(
@@ -668,15 +712,15 @@ class TextMatcher:
         if not chunk_debugs:
             self.last_match_debug = None
             return
-
+        pick = lambda key, fn: fn(item[key] for item in chunk_debugs)  # noqa: E731
         self.last_match_debug = WindowDebug(
             chunk_count=len(chunk_debugs),
-            core_min=min(item["core_min"] for item in chunk_debugs),
-            core_max=max(item["core_max"] for item in chunk_debugs),
-            opened_min=min(item["opened_min"] for item in chunk_debugs),
-            opened_max=max(item["opened_max"] for item in chunk_debugs),
-            coarse_candidates=sum(item["coarse_candidates"] for item in chunk_debugs),
-            evaluated_windows=sum(item["evaluated_windows"] for item in chunk_debugs),
+            core_min=pick("core_min", min),
+            core_max=pick("core_max", max),
+            opened_min=pick("opened_min", min),
+            opened_max=pick("opened_max", max),
+            coarse_candidates=pick("coarse_candidates", sum),
+            evaluated_windows=pick("evaluated_windows", sum),
             chunk_debugs=chunk_debugs,
         )
 
@@ -684,21 +728,15 @@ class TextMatcher:
         debug = self.last_match_debug
         if debug is None:
             return ""
-
-        core_min = debug["core_min"]
-        core_max = debug["core_max"]
-        opened_min = debug["opened_min"]
-        opened_max = debug["opened_max"]
-        chunk_count = debug["chunk_count"]
-        coarse_candidates = debug["coarse_candidates"]
-        evaluated_windows = debug["evaluated_windows"]
-
-        chunk_part = f", chunks: {chunk_count}" if chunk_count > 1 else ""
+        count = debug["chunk_count"]
+        chunk_part = f", chunks: {count}" if count > 1 else ""
+        before = f"{debug['core_min']}~{debug['core_max']}"
+        after = f"{debug['opened_min']}~{debug['opened_max']}"
         return (
-            f"Window length before expansion: {core_min}~{core_max}, "
-            f"after expansion: {opened_min}~{opened_max}{chunk_part}, "
-            f"coarse candidates: {coarse_candidates}, "
-            f"refined windows: {evaluated_windows}"
+            f"Window length before expansion: {before}, "
+            f"after expansion: {after}{chunk_part}, "
+            f"coarse candidates: {debug['coarse_candidates']}, "
+            f"refined windows: {debug['evaluated_windows']}"
         )
 
     def _advance_search_position(
@@ -780,6 +818,33 @@ class TextMatcher:
 
         search_start_pos = self.last_search_end_pos if start_from_last_pos else 0
 
+        # Exact substring: str.find is a C-level scan and returns the earliest
+        # occurrence, which is the same tie-break the two-stage sweep emulates
+        # with its position-sorted heap. Skip the whole coarse/refine sweep when
+        # this span is a legal core window length; _recover_missing_edges keeps
+        # the boundary behaviour identical to the slow path.
+        if plan.core_min_length <= text_b_length <= plan.core_max_length:
+            found = self.text_a.find(text_b, search_start_pos)
+            if found >= 0:
+                opened_start, opened_end, core_end = self._window_bounds(
+                    found, text_b_length, plan.extra_length
+                )
+                match, _, opened_end = self._recover_missing_edges(
+                    text_b, opened_start, opened_end
+                )
+                position = opened_end - 1
+                self._advance_search_position(search_start_pos, core_end, position)
+                debug = self._build_single_debug(text_b_length, plan, 1, 1, 1)
+                return (
+                    MatchResult(
+                        match,
+                        self._score_full_match_candidate(text_b, match),
+                        position,
+                        time.time() - start_time,
+                    ),
+                    debug,
+                )
+
         coarse_starts, timed_out = self._collect_coarse_starts(
             text_b=text_b,
             search_start_pos=search_start_pos,
@@ -820,9 +885,18 @@ class TextMatcher:
             state.opened_end,
             state.core_end,
         )
+        # Refine scores the window *with* its context, which reads below 1.0
+        # even when the recovered span is byte-identical to text B. Score the
+        # text that will actually be shown (and copied); it keeps this path and
+        # the chunked one on the same scale and lets a high threshold accept an
+        # exact hit.
+        similarity = max(
+            state.similarity,
+            self._score_full_match_candidate(text_b, state.match),
+        )
         result = MatchResult(
             text=state.match,
-            similarity=state.similarity,
+            similarity=similarity,
             end_index=state.position,
             elapsed=search_time,
         )
@@ -841,8 +915,16 @@ class TextMatcher:
         """Refine around every coarse start, reporting a timeout separately."""
         text_a_length = len(self.text_a)
         refine_step = max(1, plan.coarse_stride // REFINE_STEP_DIVISOR)
-        max_refine_starts = max(
-            REFINE_MIN_STARTS, len(coarse_starts) * REFINE_STARTS_PER_COARSE
+        # Bound the work per coarse start rather than across the whole run: a
+        # single global counter could be spent by the first few starts and leave
+        # the rest unscored, hiding a real match behind an override such as
+        # min_starts = 1. The total ceiling still keeps the run finite and is
+        # always large enough for every start to be visited once.
+        per_start_limit = max(1, REFINE_STARTS_PER_COARSE)
+        total_limit = max(
+            len(coarse_starts),
+            REFINE_MIN_STARTS,
+            len(coarse_starts) * REFINE_STARTS_PER_COARSE,
         )
         refined_starts: set[int] = set()
         state = _WindowSearch()
@@ -850,9 +932,13 @@ class TextMatcher:
         for coarse_start in coarse_starts:
             refine_start = max(search_start_pos, coarse_start - plan.refine_radius)
             refine_end = min(text_a_length - 1, coarse_start + plan.refine_radius)
+            refined_here = 0
             for window_start in range(refine_start, refine_end + 1, refine_step):
-                if len(refined_starts) >= max_refine_starts:
-                    return (state, False)
+                if (
+                    refined_here >= per_start_limit
+                    or len(refined_starts) >= total_limit
+                ):
+                    break
                 if window_start in refined_starts:
                     continue
                 if text_a_length - window_start < plan.core_min_length:
@@ -861,13 +947,19 @@ class TextMatcher:
                     return (state, True)
 
                 refined_starts.add(window_start)
-                if self._score_window_at_start(
+                refined_here += 1
+                perfect, timed_out = self._score_window_at_start(
                     text_b,
                     window_start,
                     plan,
                     candidate_lengths,
                     state,
-                ):
+                    start_time,
+                    timeout_limit,
+                )
+                if timed_out:
+                    return (state, True)
+                if perfect:
                     # A perfect score ends the search; the caller finalizes it.
                     return (state, False)
 
@@ -880,18 +972,23 @@ class TextMatcher:
         plan: WindowPlan,
         candidate_lengths: list[int],
         state: _WindowSearch,
-    ) -> bool:
-        """Score every candidate length at one start; True on a perfect hit."""
+        start_time: float,
+        timeout_limit: float,
+    ) -> tuple[bool, bool]:
+        """Score every candidate length at one start; report perfect / timeout."""
         text_a_length = len(self.text_a)
         for window_length in candidate_lengths:
+            # A long text B has many candidate lengths, and one start alone can
+            # overshoot the budget; check here too, not only between starts.
+            if self._is_timeout(start_time, timeout_limit):
+                return (False, True)
             if text_a_length - window_start < window_length:
                 continue
-            current_window, current_last_char_index = self._make_window(
+            opened_start, opened_end, core_end = self._window_bounds(
                 window_start, window_length, plan.extra_length
             )
-            core_end = min(text_a_length, window_start + window_length)
-            opened_start = max(0, window_start - plan.extra_length)
-            opened_end = min(text_a_length, core_end + plan.extra_length)
+            current_window = self.text_a[opened_start:opened_end]
+            current_last_char_index = opened_end - 1
             similarity = self._calculate_similarity(
                 text_b,
                 current_window,
@@ -907,8 +1004,8 @@ class TextMatcher:
                 state.core_end = core_end
 
             if similarity >= PERFECT_SIMILARITY:
-                return True
-        return False
+                return (True, False)
+        return (False, False)
 
     def _walk_chunks(
         self,

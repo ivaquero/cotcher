@@ -38,13 +38,19 @@ class SuppressionStateTests(unittest.TestCase):
         self.assertEqual(self.monitor.suppressed_text, "")
         self.assertEqual(self.monitor.suppressed_until, 0.0)
 
-    def test_different_text_leaves_the_entry_armed(self):
+    def test_different_text_releases_the_entry(self):
+        """The first changed text consumes the entry, matching text or not.
+
+        Keeping the entry armed after a different text arrived used to swallow
+        the user's next copy of the same text: the program had already written
+        and moved on, but the stale entry still treated that copy as its echo.
+        """
         self.arm("matched result")
         self.assertFalse(self.monitor._is_suppressed_text("something else"))
-        self.assertEqual(self.monitor.suppressed_text, "matched result")
-        self.assertGreater(self.monitor.suppressed_until, time.monotonic())
-        # The pending entry is still consumable by the text it was armed for.
-        self.assertTrue(self.monitor._is_suppressed_text("matched result"))
+        self.assertEqual(self.monitor.suppressed_text, "")
+        self.assertEqual(self.monitor.suppressed_until, 0.0)
+        # A genuine copy of the same text is now detected, not suppressed.
+        self.assertFalse(self.monitor._is_suppressed_text("matched result"))
 
 
 class MonitorIntervalTests(unittest.TestCase):

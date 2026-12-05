@@ -66,20 +66,23 @@ class ClipboardMonitor(QObject):
             logger.exception("Clipboard monitor poll failed")
 
     def _is_suppressed_text(self, text: str) -> bool:
-        """Ignore clipboard content written by this program itself."""
+        """Ignore the first clipboard change after this program wrote text C.
+
+        The entry is consumed by the first changed text, whether that is our own
+        echo or a genuine external copy. Leaving it armed when a different text
+        arrives used to swallow a later copy of the same text: the program had
+        already moved on, but the stale entry still called it "our echo".
+        """
+        if not self.suppressed_text:
+            return False
+
         now = time.monotonic()
-        if now > self.suppressed_until:
-            self.suppressed_text = ""
-            self.suppressed_until = 0.0
-            return False
-
-        if text != self.suppressed_text:
-            return False
-
-        # Suppression is single-use: clear it as soon as it matches once.
+        expired = now > self.suppressed_until
+        armed_text = self.suppressed_text
+        # Single use, whatever the text: the clipboard has changed once.
         self.suppressed_text = ""
         self.suppressed_until = 0.0
-        return True
+        return not expired and text == armed_text
 
     def set_clipboard_text(self, text: str, suppress_next_detect: bool = True) -> bool:
         """Write text to the clipboard and suppress the next self-induced detection."""
@@ -94,6 +97,11 @@ class ClipboardMonitor(QObject):
             window_seconds = max(1.0, self.monitor_interval / 1_000.0 + 0.2)
             self.suppressed_text = text
             self.suppressed_until = time.monotonic() + window_seconds
+            clipboard.setText(text)
+            # Deliberately leave last_text at its old value: the next poll must
+            # see a change, so it consumes the armed entry. Updating it here
+            # would skip that poll and leave the entry armed past its purpose.
+            return True
 
         clipboard.setText(text)
         self.last_text = text

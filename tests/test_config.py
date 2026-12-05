@@ -234,6 +234,17 @@ class LoadAppConfigTests(unittest.TestCase):
         self.assertEqual(loaded, config.DEFAULT_APP_CONFIG)
         self.assertEqual(log, "")
 
+    def test_fractional_ui_values_are_rounded_to_the_widget_grid(self):
+        # The similarity box is percent-based and the timeout box is whole
+        # seconds. Rounding at the config boundary keeps the widget from
+        # silently truncating what config.toml declared (1.5 -> 1).
+        loaded, log = self.load(
+            "[matcher]\nsimilarity_threshold = 0.855\ntime_threshold = 1.5\n"
+        )
+        self.assertEqual(loaded["matcher"]["similarity_threshold"], 0.85)
+        self.assertEqual(loaded["matcher"]["time_threshold"], 2.0)
+        self.assertEqual(log, "")
+
     def test_mistyped_section_is_reported_and_ignored(self):
         loaded, log = self.load("matcher = 3\n")
         self.assertEqual(loaded, config.DEFAULT_APP_CONFIG)

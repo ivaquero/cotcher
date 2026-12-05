@@ -72,10 +72,7 @@ DEFAULT_APP_CONFIG: AppConfig = {
         "chunk_size": 100,
         "candidate_window_width_percent": 100,
     },
-    "ui": {
-        "auto_paste_enabled": False,
-        "always_on_top": True,
-    },
+    "ui": {"auto_paste_enabled": False, "always_on_top": True},
     "window": {
         "width": 500,
         "height": 750,
@@ -83,19 +80,13 @@ DEFAULT_APP_CONFIG: AppConfig = {
         "min_height": 550,
         "right_margin": 24,
     },
-    "runtime": {
-        "clipboard_poll_interval": 500,
-        "match_debounce": 500,
-    },
+    "runtime": {"clipboard_poll_interval": 500, "match_debounce": 500},
 }
 
 
-# Accepted range for every numeric key the UI exposes. Single source of truth:
-# ``load_app_config`` below clamps to these bounds, and ``main.py`` uses the
-# same values for its spin box / slider ranges so widening the clamp cannot
-# leave the widget stuck at the old ceiling.
-# Values are in backend units — ``similarity_threshold`` and the window scale
-# are ratios, ``time_threshold`` is seconds, ``chunk_size`` is characters.
+# Accepted range for every numeric key the UI exposes: ``load_app_config`` clamps
+# to these bounds and ``main.py`` uses them for its widget ranges, so the two
+# cannot drift. Units: ratios, seconds, characters.
 PARAM_RANGES: dict[str, tuple[float, float]] = {
     "similarity_threshold": (0.01, 1.0),
     "time_threshold": (1.0, 60.0),
@@ -107,11 +98,9 @@ PARAM_RANGES: dict[str, tuple[float, float]] = {
 def _config_table(source: Mapping[str, object], key: str) -> Mapping[str, object]:
     """Return one TOML sub-table; treat a missing or mistyped one as empty."""
     value = source.get(key)
-    if isinstance(value, dict):
-        return value
-    if value is not None:
+    if not isinstance(value, dict) and value is not None:
         logger.warning("Config section [%s] is not a table: %r", key, value)
-    return {}
+    return value if isinstance(value, dict) else {}
 
 
 def _read_number(
@@ -201,10 +190,7 @@ def configure_logging() -> None:
         path = log_file_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         handler = RotatingFileHandler(
-            path,
-            maxBytes=LOG_MAX_BYTES,
-            backupCount=LOG_BACKUP_COUNT,
-            encoding="utf-8",
+            path, maxBytes=LOG_MAX_BYTES, backupCount=LOG_BACKUP_COUNT, encoding="utf-8"
         )
     except OSError:
         # A read-only install directory must not stop the program from starting
@@ -231,91 +217,52 @@ def load_app_config() -> AppConfig:
     else:
         logger.warning("Config file not found at %s, using built-in defaults", path)
 
-    defaults = DEFAULT_APP_CONFIG
-    matcher_source = _config_table(source, "matcher")
-    ui_source = _config_table(source, "ui")
-    window_source = _config_table(source, "window")
-    runtime_source = _config_table(source, "runtime")
+    mt, ui, wn, rt = (
+        _config_table(source, name) for name in ("matcher", "ui", "window", "runtime")
+    )
+    md = DEFAULT_APP_CONFIG["matcher"]
+    ud = DEFAULT_APP_CONFIG["ui"]
+    wd = DEFAULT_APP_CONFIG["window"]
+    rd = DEFAULT_APP_CONFIG["runtime"]
 
-    width = _read_int(window_source, "width", defaults["window"]["width"], 200, 10_000)
-    height = _read_int(
-        window_source, "height", defaults["window"]["height"], 200, 10_000
-    )
-    min_width = min(
-        width,
-        _read_int(
-            window_source, "min_width", defaults["window"]["min_width"], 100, 10_000
-        ),
-    )
-    min_height = min(
-        height,
-        _read_int(
-            window_source, "min_height", defaults["window"]["min_height"], 100, 10_000
-        ),
-    )
+    def read(table, key, cast):
+        low, high = PARAM_RANGES[key]
+        return cast(table, key, md[key], low, high)
+
+    def read_int(table, defaults_table, key, low, high):
+        return _read_int(table, key, defaults_table[key], low, high)
+
+    width = read_int(wn, wd, "width", 200, 10_000)
+    height = read_int(wn, wd, "height", 200, 10_000)
+    mw = min(width, read_int(wn, wd, "min_width", 100, 10_000))
+    mh = min(height, read_int(wn, wd, "min_height", 100, 10_000))
+    sim = round(read(mt, "similarity_threshold", _read_float), 2)
+    # The timeout spin box is whole seconds; round here so the widget and the
+    # matcher agree. Otherwise setValue() truncates 1.5 to 1 at startup and the
+    # UI quietly contradicts the value config.toml declared.
+    tm = float(round(read(mt, "time_threshold", _read_float)))
+    ck = read(mt, "chunk_size", _read_int)
+    pct = read(mt, "candidate_window_width_percent", _read_int)
+    auto = _read_bool(ui, "auto_paste_enabled", ud["auto_paste_enabled"])
+    top = _read_bool(ui, "always_on_top", ud["always_on_top"])
+    rm = read_int(wn, wd, "right_margin", 0, 500)
+    clip = read_int(rt, rd, "clipboard_poll_interval", 50, 60_000)
+    debounce = read_int(rt, rd, "match_debounce", 1, 60_000)
 
     return AppConfig(
         matcher=MatcherConfig(
-            similarity_threshold=_read_float(
-                matcher_source,
-                "similarity_threshold",
-                defaults["matcher"]["similarity_threshold"],
-                *PARAM_RANGES["similarity_threshold"],
-            ),
-            time_threshold=_read_float(
-                matcher_source,
-                "time_threshold",
-                defaults["matcher"]["time_threshold"],
-                *PARAM_RANGES["time_threshold"],
-            ),
-            chunk_size=_read_int(
-                matcher_source,
-                "chunk_size",
-                defaults["matcher"]["chunk_size"],
-                *PARAM_RANGES["chunk_size"],
-            ),
-            candidate_window_width_percent=_read_int(
-                matcher_source,
-                "candidate_window_width_percent",
-                defaults["matcher"]["candidate_window_width_percent"],
-                *PARAM_RANGES["candidate_window_width_percent"],
-            ),
+            similarity_threshold=sim,
+            time_threshold=tm,
+            chunk_size=ck,
+            candidate_window_width_percent=pct,
         ),
-        ui=UiConfig(
-            auto_paste_enabled=_read_bool(
-                ui_source, "auto_paste_enabled", defaults["ui"]["auto_paste_enabled"]
-            ),
-            always_on_top=_read_bool(
-                ui_source, "always_on_top", defaults["ui"]["always_on_top"]
-            ),
-        ),
+        ui=UiConfig(auto_paste_enabled=auto, always_on_top=top),
         window=WindowConfig(
             width=width,
             height=height,
-            min_width=min_width,
-            min_height=min_height,
-            right_margin=_read_int(
-                window_source,
-                "right_margin",
-                defaults["window"]["right_margin"],
-                0,
-                500,
-            ),
+            min_width=mw,
+            min_height=mh,
+            right_margin=rm,
         ),
-        runtime=RuntimeConfig(
-            clipboard_poll_interval=_read_int(
-                runtime_source,
-                "clipboard_poll_interval",
-                defaults["runtime"]["clipboard_poll_interval"],
-                50,
-                60_000,
-            ),
-            match_debounce=_read_int(
-                runtime_source,
-                "match_debounce",
-                defaults["runtime"]["match_debounce"],
-                1,
-                60_000,
-            ),
-        ),
+        runtime=RuntimeConfig(clipboard_poll_interval=clip, match_debounce=debounce),
     )

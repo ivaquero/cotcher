@@ -8,8 +8,11 @@ Imported straight from ``matcher`` on purpose: the algorithm layer carries no
 PySide6 dependency, so this file runs without a Qt install.
 """
 
+import time
 import unittest
+from unittest import mock
 
+import matcher as matcher_module
 from matcher import (
     ENGLISH_TOKENIZER,
     MatchResult,
@@ -17,6 +20,7 @@ from matcher import (
     extract_highlight_tokens,
     is_ascii_word_char,
     is_word_boundary,
+    normalize_apostrophes,
     run_match,
 )
 
@@ -71,17 +75,14 @@ class RepeatedParagraphTests(unittest.TestCase):
             with self.subTest(chunk_size=chunk_size):
                 self.assert_matches_whole_text(self.SENTENCE * 12, text_b, chunk_size)
 
-    @unittest.expectedFailure
     def test_uniform_repetition_under_a_coarse_grid_gap(self):
-        """Known gap: uniform repetition can send the walk to the tail.
+        """Uniform repetition must resolve to the earliest identical window.
 
-        With chunk_size=128 the first chunk is 128 characters (four periods), so
-        a late window is byte-identical to it and scores a perfect 1.0 as well.
-        The early exit on ``similarity >= 1.0`` then hands the win to whichever
-        perfect window the coarse grid happens to sample first, and here that is
-        the tail one - leaving the following 64-character chunk only 14
-        characters of search space. Fixing it means revisiting either the early
-        exit or the refine grid, both of which change matching globally.
+        This used to be an ``expectedFailure``: the coarse grid could hand the
+        first chunk a byte-identical tail window, leaving too little search
+        space for the following chunk. The exact-substring fast path now uses
+        ``str.find``, which returns the earliest occurrence, so the walk starts
+        from the front and the whole text still matches.
         """
         self.assert_matches_whole_text(self.SENTENCE * 12, self.SENTENCE * 6, 128)
 
@@ -351,6 +352,104 @@ class TokenizerSeamTests(unittest.TestCase):
         # The fake flips that — proof the kwarg is actually consulted.
         self.assertTrue(is_ascii_word_char("一", tokenizer=fake))
         self.assertFalse(is_ascii_word_char("a", tokenizer=fake))
+
+
+class SimilarityContractTests(unittest.TestCase):
+    """The reported score must describe the text that is actually returned."""
+
+    def test_an_exact_match_scores_one_under_a_high_threshold(self):
+        # The refine stage scores the window together with its context, so an
+        # exact span used to read ~0.975 and a 0.99 threshold rejected it. The
+        # recovered text is what the user sees, so it is what gets scored.
+        document = build_document(50)
+        for chunk_size in (200, 500):
+            with self.subTest(chunk_size=chunk_size):
+                matcher = TextMatcher(document, 0.99, 20.0, chunk_size, 1.0)
+                result = matcher.find_best_match(TARGET)
+                self.assertTrue(result.found)
+                self.assertEqual(result.text, TARGET)
+                self.assertEqual(result.similarity, 1.0)
+
+
+class MergeContractTests(unittest.TestCase):
+    """Merging must never invent a sentence that is not in text A."""
+
+    def test_disjoint_chunks_fall_back_to_the_contiguous_span(self):
+        text_a = "alpha " * 20 + "beta " * 20
+        matcher = make_matcher(text_a, 50)
+        match, _, _ = matcher._merge_chunk_matches(
+            "alpha beta ",
+            ["alpha ", "beta "],
+            [(0, 6), (120, 126)],
+        )
+        # The chunks matched two separate places; joining them would produce
+        # "alpha beta ", which text A never contains.
+        self.assertIn(match, text_a)
+
+
+class TokenNormalizationTests(unittest.TestCase):
+    """Tokens and boundaries share one word definition, apostrophes included."""
+
+    def test_tokens_include_digits_and_underscores(self):
+        self.assertEqual(
+            extract_highlight_tokens("the_var abc123"),
+            ["abc123", "the_var"],
+        )
+
+    def test_curly_apostrophes_fold_onto_the_ascii_one(self):
+        # text B typed with a straight quote must still highlight a document
+        # that uses the typographic one.
+        self.assertEqual(normalize_apostrophes("don’t"), "don't")
+        self.assertEqual(extract_highlight_tokens("don’t"), ["don't"])
+
+
+class RefineBudgetTests(unittest.TestCase):
+    """The refine budget is per coarse start, and the timeout reaches inside it."""
+
+    def test_every_coarse_start_is_visited_under_a_tiny_quota(self):
+        # A single global counter used to be spent by the first few overlapping
+        # starts, leaving the later ones unscored. With one window per start the
+        # last coarse start must still be reached.
+        matcher = make_matcher("x" * 5000, 500)
+        plan = matcher._build_window_plan(100)
+        coarse = list(range(100, 100 + 4 * 41, 4))
+        seen: list[int] = []
+
+        def record(text_b, window_start, *args):
+            seen.append(window_start)
+            return (False, False)
+
+        with (
+            mock.patch.object(matcher, "_score_window_at_start", side_effect=record),
+            mock.patch.object(matcher_module, "REFINE_MIN_STARTS", 1),
+            mock.patch.object(matcher_module, "REFINE_STARTS_PER_COARSE", 1),
+        ):
+            matcher._refine_candidates(
+                "x" * 100, 0, plan, [100], coarse, time.time(), 10.0
+            )
+
+        self.assertLessEqual(
+            abs(seen[-1] - coarse[-1]),
+            plan.refine_radius,
+            "the last coarse start never reached the refine stage",
+        )
+
+    def test_a_spent_budget_inside_the_length_loop_reports_a_timeout(self):
+        matcher = make_matcher("x" * 500, 200)
+        plan = matcher._build_window_plan(50)
+        state = matcher_module._WindowSearch()
+        perfect, timed_out = matcher._score_window_at_start(
+            "x" * 50,
+            0,
+            plan,
+            [50],
+            state,
+            time.time() - 1.0,
+            0.5,
+        )
+        self.assertFalse(perfect)
+        self.assertTrue(timed_out)
+        self.assertEqual(state.evaluated_windows, 0)
 
 
 class MatchResultShapeTests(unittest.TestCase):

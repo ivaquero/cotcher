@@ -55,9 +55,7 @@ def _bootstrap_logging() -> None:
     The lazy ``config`` import keeps params.py independent of the application
     config layer at rest; the re-entry guard lives in ``configure_logging``.
     """
-    if sys.stderr is not None:
-        return
-    if logging.getLogger("cotcher").handlers:
+    if sys.stderr is not None or logging.getLogger("cotcher").handlers:
         return
     # Anything that fails here must not add a second exception on top of the
     # underlying baseline/override failure the caller is about to log.
@@ -81,6 +79,27 @@ class ScoringWeights:
     partial: float
 
 
+def _parse(path: Path, label: str, required: bool = False) -> dict | None:
+    """Read a TOML table; log failures and honour ``required``."""
+    try:
+        source = tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
+        _bootstrap_logging()
+        logger.error("Failed to read %s file %s: %s", label, path, error)
+        if required:
+            raise RuntimeError(
+                f"Required matcher defaults file {path} is unreadable"
+            ) from error
+        return None
+    if not isinstance(source, dict):
+        _bootstrap_logging()
+        logger.error("%s file %s is not a TOML table: %r", label.title(), path, source)
+        if required:
+            raise TypeError(f"Matcher defaults file {path} must contain a TOML table")
+        return None
+    return source
+
+
 def _load_default_params(path: Path = DEFAULT_PARAMS_FILE) -> dict[str, Any]:
     """Read the baseline tree from ``config/defaults.toml``.
 
@@ -88,20 +107,8 @@ def _load_default_params(path: Path = DEFAULT_PARAMS_FILE) -> dict[str, Any]:
     unreadable or malformed file raises instead of letting the app run with an
     incomplete set of numbers.
     """
-    try:
-        source = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        _bootstrap_logging()
-        logger.error("Failed to read defaults file %s: %s", path, error)
-        raise RuntimeError(
-            f"Required matcher defaults file {path} is unreadable"
-        ) from error
-    if not isinstance(source, dict):
-        # A valid TOML document is always a table; this guards a caller that
-        # hands us something else.
-        _bootstrap_logging()
-        logger.error("Defaults file %s is not a TOML table: %r", path, source)
-        raise TypeError(f"Matcher defaults file {path} must contain a TOML table")
+    source = _parse(path, "defaults", required=True)
+    assert source is not None
     return source
 
 
@@ -119,11 +126,9 @@ def params_file_path() -> Path:
     ``config/`` is used.
     """
     if getattr(sys, "frozen", False):
-        beside_executable = (
-            Path(sys.executable).parent / CONFIG_DIR_NAME / MATCHER_PARAMS_FILENAME
-        )
-        if beside_executable.is_file():
-            return beside_executable
+        beside = Path(sys.executable).parent / CONFIG_DIR_NAME / MATCHER_PARAMS_FILENAME
+        if beside.is_file():
+            return beside
     return Path(
         resolve_asset_path(os.path.join(CONFIG_DIR_NAME, MATCHER_PARAMS_FILENAME))
     )
@@ -159,6 +164,39 @@ def _coerce(default: Any, value: Any) -> Any:
     return value
 
 
+# Keys that must never be zero or negative. They are divisors, scales or counts
+# consumed deep inside a match; a perfectly legal TOML ``0`` used to raise
+# ZeroDivisionError (or silently disable the sweep) long after the merge, with
+# no clue which override caused it. Clamp here, where the key is still known.
+_MINIMUM_VALUES: dict[str, float] = {
+    "stride_divisor": 1.0,
+    "step_divisor": 1.0,
+    "length_step_divisor": 1.0,
+    "backtrack_divisor": 1.0,
+    "length_tolerance_divisor": 1.0,
+    "span_multiplier": 1.0,
+    "candidates_per_core": 1.0,
+    "percent_scale": 1.0,
+    "max_candidates": 1.0,
+    "min_candidates": 1.0,
+}
+
+
+def _apply_minimum(default: Any, value: Any, path: str) -> Any:
+    """Raise a value to its documented minimum, logging the correction."""
+    minimum = _MINIMUM_VALUES.get(path.rsplit(".", 1)[-1])
+    if minimum is None or value >= minimum:
+        return value
+    logger.warning(
+        "Params %s = %r is below the minimum %r; using %r",
+        path,
+        value,
+        minimum,
+        minimum,
+    )
+    return int(minimum) if isinstance(default, int) else float(minimum)
+
+
 def _merge(default: Any, override: Any, path: str) -> Any:
     """Recursively overlay ``override`` onto ``default``, logging every rejection."""
     if isinstance(default, dict):
@@ -169,6 +207,15 @@ def _merge(default: Any, override: Any, path: str) -> Any:
                 override,
             )
         sub = override if isinstance(override, dict) else {}
+        # A mistyped key is dropped by the walk below; say so, or a tuning
+        # session silently edits a key nothing reads.
+        for key in sub:
+            if key not in default:
+                logger.warning(
+                    "Params %s has unknown key %r; ignored",
+                    f"{path}.{key}" if path else key,
+                    key,
+                )
         merged: dict[str, Any] = {}
         for key, sub_default in default.items():
             child_path = f"{path}.{key}" if path else key
@@ -183,7 +230,7 @@ def _merge(default: Any, override: Any, path: str) -> Any:
             "Params %s has unexpected value: %r; using %r", path, override, default
         )
         return default
-    return _coerce(default, override)
+    return _apply_minimum(default, _coerce(default, override), path)
 
 
 def _read_source(path: Path) -> dict[str, Any]:
@@ -192,17 +239,7 @@ def _read_source(path: Path) -> dict[str, Any]:
         _bootstrap_logging()
         logger.warning("Override file not found at %s, using baseline defaults", path)
         return {}
-    try:
-        parsed = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
-        _bootstrap_logging()
-        logger.error("Failed to read override file %s: %s", path, error)
-        return {}
-    if not isinstance(parsed, dict):
-        _bootstrap_logging()
-        logger.error("Override file %s is not a TOML table: %r", path, parsed)
-        return {}
-    return parsed
+    return _parse(path, "override") or {}
 
 
 def load_matcher_params() -> dict[str, Any]:

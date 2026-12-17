@@ -1,0 +1,68 @@
+name: C++ CI
+
+on:
+  push:
+    branches: [main, develop]
+    paths:
+      - "cpp/**"
+      - ".github/workflows/cpp-ci.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "cpp/**"
+      - ".github/workflows/cpp-ci.yml"
+
+jobs:
+  windows:
+    name: Windows (MSYS2 UCRT64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-tomlplusplus
+            mingw-w64-ucrt-x86_64-catch
+
+      - name: Configure
+        run: cmake -S cpp -B cpp/build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build cpp/build/ci
+
+      - name: Test
+        run: ctest --test-dir cpp/build/ci --output-on-failure
+
+  macos:
+    name: macOS (Homebrew arm64, build only)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: brew install cmake ninja qt tomlplusplus
+
+      - name: Configure
+        working-directory: cpp
+        run: >-
+          cmake --preset macos-arm64
+          -DBUILD_TESTING=OFF
+          -DCMAKE_PREFIX_PATH="/opt/homebrew;/opt/homebrew/opt/qt"
+
+      - name: Build
+        working-directory: cpp
+        run: cmake --build --preset macos-arm64 --target cotcher

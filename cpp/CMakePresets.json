@@ -1,0 +1,47 @@
+{
+  "version": 6,
+  "configurePresets": [
+    {
+      "name": "windows-ucrt64",
+      "displayName": "Windows MSYS2 UCRT64",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/windows",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_C_COMPILER": "C:/Scoop/apps/msys2-cn/current/ucrt64/bin/gcc.exe",
+        "CMAKE_CXX_COMPILER": "C:/Scoop/apps/msys2-cn/current/ucrt64/bin/g++.exe",
+        "CMAKE_PREFIX_PATH": "C:/Scoop/apps/msys2-cn/current/ucrt64"
+      },
+      "environment": {
+        "PATH": "C:/Scoop/apps/msys2-cn/current/ucrt64/bin;$penv{PATH}"
+      }
+    },
+    {
+      "name": "macos-arm64",
+      "displayName": "macOS Homebrew arm64",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/macos",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_PREFIX_PATH": "/opt/homebrew",
+        "CMAKE_OSX_ARCHITECTURES": "arm64"
+      }
+    }
+  ],
+  "buildPresets": [
+    { "name": "windows-ucrt64", "configurePreset": "windows-ucrt64" },
+    { "name": "macos-arm64", "configurePreset": "macos-arm64" }
+  ],
+  "testPresets": [
+    {
+      "name": "windows-ucrt64",
+      "configurePreset": "windows-ucrt64",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "macos-arm64",
+      "configurePreset": "macos-arm64",
+      "output": { "outputOnFailure": true }
+    }
+  ]
+}

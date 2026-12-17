@@ -56,7 +56,7 @@ Startup defaults come from `config.toml` in the project root — the only user-f
 
 To change a parameter without rebuilding, place a `config.toml` next to the executable; it overrides the bundled copy. A missing key, a typo, or an out-of-range value falls back to the built-in default and is logged — nothing raises.
 
-Algorithm-level tuning lives separately in `config/` (`defaults.toml` baseline plus an optional `matcher_params.toml` override). The full key table with ranges and defaults, the three similarly named config surfaces, and the `cotcher.log` trail are documented in [Configuration reference](docs/development.md#1-configuration-reference) and [Logging](docs/development.md#2-logging).
+Algorithm-level tuning lives separately in `config/` (`defaults.toml` baseline plus an optional `matcher.toml` override). The full key table with ranges and defaults, the three similarly named config surfaces, and the `cotcher.log` trail are documented in [Configuration reference](docs/development.md#1-configuration-reference) and [Logging](docs/development.md#2-logging).
 
 ## Build
 

@@ -56,7 +56,7 @@ cotcher/
 ├── config.toml                    # External source of startup defaults, shipped with the package
 ├── config/                        # Matcher tuning TOML, shipped with the package
 │   ├── defaults.toml              # Baseline tuning constants (default_params() is loaded from here)
-│   └── matcher_params.toml        # Editable override merged on top of defaults.toml (ships empty)
+│   └── matcher.toml               # Editable override merged on top of defaults.toml (ships empty)
 ├── tests/
 │   ├── fixtures/
 │   │   ├── reference.txt          # Manual GUI run: reference text A

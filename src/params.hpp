@@ -9,7 +9,7 @@ namespace params {
 
 inline constexpr const char* CONFIG_DIR_NAME = "config";
 inline constexpr const char* DEFAULTS_FILENAME = "defaults.toml";
-inline constexpr const char* MATCHER_PARAMS_FILENAME = "matcher_params.toml";
+inline constexpr const char* MATCHER_PARAMS_FILENAME = "matcher.toml";
 
 struct ScoringWeights {
     double ratio = 0.0;

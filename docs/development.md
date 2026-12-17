@@ -26,7 +26,7 @@ The project has three "config"-shaped surfaces and it is worth keeping them
 straight: the root **`config.toml`** file holds the 13 startup keys the user
 can edit; the **`config.cpp`** module loads that file, clamps every value, and
 owns the `default_app_config()` fallback; and the **`config/`** directory holds
-the algorithm's tuning TOML (`defaults.toml` baseline + `matcher_params.toml`
+the algorithm's tuning TOML (`defaults.toml` baseline + `matcher.toml`
 override) which is loaded by `params.cpp`. They share a name but not a purpose
 — a user editing startup behaviour touches only `config.toml`; a maintainer
 re-tuning the matcher touches only the `config/` directory. `QSettings`, which
@@ -83,7 +83,7 @@ unchanged:
   as mandatory infrastructure: if it is missing or malformed, `params.cpp` logs the
   failure and raises rather than let the app match on an incomplete set of
   numbers. A build that forgot to bundle it must fail loudly.
-- `config/matcher_params.toml` — the **override** merged on top of the baseline. It
+- `config/matcher.toml` — the **override** merged on top of the baseline. It
   ships empty (no overrides). To tune a knob, add only that section and key here; the
   baseline is the reference for what is valid.
 
@@ -250,7 +250,7 @@ dependency, so they run on a host without Qt installed.
   built-in defaults)
 - `test_params.cpp` covers the matcher tuning loader: `config/defaults.toml` is the
   source of `default_params()` and its loader raises when the baseline file is missing or
-  malformed; the `config/matcher_params.toml` override merges per key,
+  malformed; the `config/matcher.toml` override merges per key,
   whole-file / per-section / per-key fallbacks reach the baseline, `bool` cannot substitute
   for a numeric key, `int` is promoted when the baseline is `float`, the shipped override
   introduces no unknown keys, and the deployed lookup prefers the copy under `<exe>/config/`

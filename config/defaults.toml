@@ -1,7 +1,7 @@
-# Matcher tuning baseline. This is the tree params.py loads into DEFAULT_PARAMS,
-# and the reference the optional override (matcher_params.toml) is merged onto.
+# Matcher tuning baseline. This is the tree params.cpp loads into default_params(),
+# and the reference the optional override (matcher.toml) is merged onto.
 # Every value mirrors what used to be module-level constants at the top of
-# matcher.py; edit matcher_params.toml to override instead of touching this file.
+# matcher.cpp; edit matcher.toml to override instead of touching this file.
 
 [window]
 base_min_ratio = 0.9

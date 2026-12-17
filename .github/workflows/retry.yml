@@ -1,0 +1,24 @@
+name: Retry failed jobs
+
+# macOS arm64 hosted runners intermittently fail to acquire a runner and time
+# out. Step-level retry cannot help (the job never starts), so re-run the failed
+# jobs once at the job level. The run_attempt == 1 guard prevents retry loops.
+on:
+  workflow_run:
+    workflows: ["CI", "Release"]
+    types: [completed]
+
+jobs:
+  retry:
+    name: Re-run failed jobs once
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt == 1 }}
+    permissions:
+      actions: write
+    steps:
+      - name: Re-run failed jobs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh run rerun "${{ github.event.workflow_run.id }}" \
+            --failed --repo "${{ github.repository }}"

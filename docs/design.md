@@ -77,7 +77,7 @@ cotcher/
 │   ├── icon.icns                  # macOS icon
 │   └── icon.ico                   # Windows icon
 ├── docs/                          # design.md / development.md
-├── .github/workflows/ci.yml       # Windows build+test, macOS build-only
+├── .github/workflows/             # ci.yml (build+test) and release.yml (build+publish)
 ├── README.md
 └── LICENSE
 ```

@@ -1,0 +1,125 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. v1.0.0)"
+        required: true
+        type: string
+
+jobs:
+  create-release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.get_version.outputs.version }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Get version
+        id: get_version
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "version=${{ github.event.inputs.version }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.get_version.outputs.version }}
+          name: Release ${{ steps.get_version.outputs.version }}
+          draft: false
+          prerelease: false
+          body: |
+            ## Cotcher ${{ steps.get_version.outputs.version }}
+
+            A clipboard-driven text matching tool.
+
+            ### Downloads
+            - Windows: download `cotcher-windows.zip`
+            - macOS: download `cotcher-macos.dmg`
+
+            ### Installation
+            1. Download the package for your platform
+            2. Windows: unzip and run `cotcher.exe`
+            3. macOS: open the DMG file and drag the app into the Applications folder
+
+  build-windows:
+    name: Build Windows
+    needs: create-release
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Set up MSYS2
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-tomlplusplus
+
+      - name: Configure
+        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+
+      - name: Build and package
+        run: cmake --build build/ci --target package
+
+      - name: Upload Release Asset
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.create-release.outputs.version }}
+          files: ./build/ci/dist/cotcher-windows.zip
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  build-macos:
+    name: Build macOS
+    needs: create-release
+    runs-on: macos-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v7
+
+      - name: Install dependencies
+        run: brew install cmake ninja qt tomlplusplus
+
+      - name: Add Qt tools to PATH
+        run: echo "/opt/homebrew/opt/qt/bin" >> "$GITHUB_PATH"
+
+      - name: Configure
+        run: >-
+          cmake --preset macos-arm64
+          -DBUILD_TESTING=OFF
+          -DCMAKE_PREFIX_PATH="/opt/homebrew;/opt/homebrew/opt/qt"
+
+      - name: Build and package
+        run: cmake --build --preset macos-arm64 --target package
+
+      - name: Upload Release Asset
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ needs.create-release.outputs.version }}
+          files: ./build/macos/dist/cotcher-macos.dmg
+          token: ${{ secrets.GITHUB_TOKEN }}

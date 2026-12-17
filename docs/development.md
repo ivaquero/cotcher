@@ -212,10 +212,17 @@ cmake --build --preset windows-ucrt64 --target package
 | Workflow | Trigger | Contents |
 | --- | --- | --- |
 | `ci.yml` | Push to `main`/`develop`, PR to `main` (paths: `src/**`, `tests/**`, `CMakeLists.txt`, `CMakePresets.json`, `win.rc.in`) | Windows (MSYS2 UCRT64): configure, build, `ctest`. macOS (Homebrew arm64): configure with `BUILD_TESTING=OFF` and build the `cotcher` target only |
+| `release.yml` | `v*` tag push or manual dispatch (version input) | Creates a GitHub Release, then builds and packages on Windows and macOS (`--target package`, `BUILD_TESTING=OFF`) and uploads `cotcher-windows.zip` and `cotcher-macos.dmg` |
 
 The Windows job installs `gcc`, `cmake`, `ninja`, `qt6-base`, `tomlplusplus`, and `catch`
 through `msys2/setup-msys2`; the macOS job installs `cmake`, `ninja`, `qt`, and
 `tomlplusplus` through Homebrew. `rapidfuzz-cpp` is fetched by CMake on both.
+
+`release.yml` builds the `package` target on each platform: CPack runs `windeployqt`/
+`macdeployqt`, the author signature, optional signing, and the dist checks, then archives
+the bundle. The macOS job adds `/opt/homebrew/opt/qt/bin` to `PATH` so `find_program`
+locates `macdeployqt`. Assets land in `build/ci/dist/` (Windows) and `build/macos/dist/`
+(macOS) and are attached to the release with `softprops/action-gh-release`.
 
 ## 4. Tests
 

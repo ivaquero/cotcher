@@ -2,16 +2,8 @@
 Thumbs.db
 
 .workbuddy/
-__pycache__/
-.python-version
-.ruff_cache
 .venv/
-*.lock
-!uv.lock
 *.log
-*.pyc
-*.pyd
-*.pyo
 *.so
 *.swo
 *.swp
@@ -19,7 +11,6 @@ __pycache__/
 *.app/
 *.dmg
 *.exe
-*.spec
 *.tar.gz
 *.zip
 

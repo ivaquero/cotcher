@@ -18,58 +18,66 @@ start with the [README](../README.md); for configuration, packaging, and tests, 
 
 ## 1. Module map and dependency layering
 
-The source is layered with one-way dependencies: `main` depends on the five
-responsibility modules plus `config` / `paths`; `controller` depends only on `matcher`'s
-data types; `clipboard` and `paste` take only the logger name from `config`; `matcher`,
-`layout`, and `paste` import nothing from this project.
+The source is split into a Qt-free **algorithm core** (`cotcher_core`, a static library)
+and a **Qt Widgets GUI shell** (`cotcher`). Dependencies are one-way: the GUI shell
+(`main_window`, `clipboard_monitor`, `flow_layout`, `paste`) depends on the core;
+`controller` depends only on `matcher`'s data types; `matcher`, `text`, `encoding`,
+`params`, `config`, `paths`, and `logging` import no Qt. `packaging` is Qt-free too and is
+exercised both by the test suite and by the `cotcher_pack` CLI used during CPack install.
 
-All modules stay at the repository root and never move into a subpackage:
-`resolve_asset_path` resolves against the directory holding `paths.py` (replaced by
-`sys._MEIPASS` when frozen), so moving `paths.py` into a subpackage breaks **source runs**
-for `config.toml` and `assets/icon.svg` while the frozen build keeps working — a failure
-that appears only when running from source and is therefore hard to spot, which is why
-"every module at the repository root" is a hard constraint.
+The core resolves resources through `paths::resolve_asset_path`: from source it anchors at
+the repository root (`COTCHER_ASSET_DIR`, baked in at compile time); in a deployed build it
+finds `config/defaults.toml` beside the executable and uses that directory instead
+(`paths::is_deployed`). This is what lets a released app be re-tuned by editing the files
+next to the exe without a rebuild.
 
 ```text
 cotcher/
-├── main.py                        # Window, thread-pool bridge, entry point: MainWindow / MatchSignals / MatchTask / main()
-├── matcher.py                     # Matching algorithm, no Qt: TextMatcher / run_match / MatchResult / MatchOutcome
-├── controller.py                  # Result decisions and wording, no Qt: MatchController / MatchPresentation
-├── clipboard.py                   # Clipboard polling and self-copy suppression: ClipboardMonitor
-├── paste.py                       # Paste-key injection, branched per platform: auto_paste()
-├── layout.py                      # Flow layout for the parameter row: FlowLayout
-├── config.py                      # Config layer: built-in defaults, config.toml reading and clamping
-├── params.py                      # Matcher tuning loader: reads config/defaults.toml, merges the override, no Qt
-├── paths.py                       # Resource path resolution, source runs and onefile builds alike
+├── CMakeLists.txt                 # Build: cotcher_core / cotcher / cotcher_pack / tests / CPack
+├── CMakePresets.json              # windows-ucrt64 (MSYS2) and macos-arm64 (Homebrew) presets
+├── win.rc.in                      # Windows resource script: embeds assets/icon.ico
+├── src/
+│   ├── main.cpp                   # Entry point: logging, QApplication, icon, MainWindow
+│   ├── main_window.{hpp,cpp}      # Window, thread-pool bridge: MainWindow / MatchSignals / MatchTask
+│   ├── matcher.{hpp,cpp}          # Matching algorithm, no Qt: TextMatcher / run_match / MatchResult
+│   ├── controller.{hpp,cpp}       # Result decisions and wording, no Qt: MatchController
+│   ├── clipboard_monitor.{hpp,cpp}# Clipboard polling and self-copy suppression (Qt QTimer)
+│   ├── paste.{hpp,cpp}            # Paste-key injection, branched per platform: auto_paste()
+│   ├── flow_layout.{hpp,cpp}      # Flow layout for the parameter row: FlowLayout
+│   ├── config.{hpp,cpp}           # Config layer: defaults, config.toml reading/clamping, logging setup
+│   ├── params.{hpp,cpp}           # Matcher tuning loader: config/defaults.toml + override, no Qt
+│   ├── paths.{hpp,cpp}            # Resource path resolution, source runs and deployed builds alike
+│   ├── encoding.{hpp,cpp}         # Reference-file decoding ladder (UTF-8/GB18030/UTF-16/lossy)
+│   ├── text.{hpp,cpp}             # Text utilities and highlight token extraction
+│   ├── logging.{hpp,cpp}          # Sink-based logger, no Qt
+│   ├── packaging.{hpp,cpp}        # Dist cleanup/size analysis, icon lookup, signing (injectable hooks)
+│   ├── pack_main.cpp              # cotcher_pack CLI wrapping the packaging library
+│   └── gen_contract_fixtures.cpp  # Regenerates tests/fixtures/contract.toml from the C++ matcher
 ├── config.toml                    # External source of startup defaults, shipped with the package
 ├── config/                        # Matcher tuning TOML, shipped with the package
-│   ├── defaults.toml              # Baseline tuning constants (DEFAULT_PARAMS is loaded from here)
+│   ├── defaults.toml              # Baseline tuning constants (default_params() is loaded from here)
 │   └── matcher_params.toml        # Editable override merged on top of defaults.toml (ships empty)
 ├── tests/
-│   ├── __init__.py                # Package marker so unittest discovery recurses into tests/
 │   ├── fixtures/
 │   │   ├── reference.txt          # Manual GUI run: reference text A
-│   │   └── input.txt              # Manual GUI run: text B, about 85 % of text A
-│   ├── test_config.py             # Config layer regression tests, standard library only
-│   ├── test_params.py             # Matcher tuning loader: TOML overrides, per-key fallback, frozen lookup
-│   ├── test_paths.py              # Reference-file decoding ladder: UTF-8 BOM, GB18030, UTF-16, lossy fallback
-│   ├── test_clipboard.py          # Self-copy suppression state machine; needs PySide6.QtCore but no QApplication
-│   ├── test_matcher.py            # Chunked matching regression tests, algorithm layer only
-│   ├── test_controller.py         # Result decisions and wording branches, policy layer only
-│   └── test_build.py              # Build script dist/ helper regression tests
-├── logs/                          # Created on the first source run; holds cotcher.log (git-ignored)
-├── tools/
-│   ├── __init__.py                # Package marker so the tests can import tools.build
-│   └── build.py                   # PyInstaller build script anchored at the repository root
-├── pyproject.toml                 # Project metadata, dependencies, ruff config
-├── uv.lock                        # uv lockfile
+│   │   ├── input.txt              # Manual GUI run: text B, about 85 % of text A
+│   │   └── contract.toml          # Cross-language matcher golden (38 cases)
+│   ├── test_util.hpp              # TempDir and shared test helpers
+│   ├── test_config.cpp            # Config layer regression tests
+│   ├── test_params.cpp            # Matcher tuning loader: TOML overrides, per-key fallback, lookup
+│   ├── test_encoding.cpp          # Reference-file decoding ladder
+│   ├── test_matcher.cpp           # Chunked matching regression tests, algorithm layer only
+│   ├── test_controller.cpp        # Result decisions and wording branches, policy layer only
+│   ├── test_smoke.cpp             # Text utilities and highlight tokens
+│   ├── test_contract.cpp          # Replays the matcher golden
+│   ├── test_packaging.cpp         # Packaging helper regression tests (injectable hooks)
+│   └── test_clipboard.cpp         # Self-copy suppression state machine; needs Qt but no QApplication
 ├── assets/
 │   ├── icon.svg                   # Source icon (window icon, also the macOS .icns source)
 │   ├── icon.icns                  # macOS icon
 │   └── icon.ico                   # Windows icon
-├── .github/workflows/
-│   ├── ci.yml
-│   └── release.yml
+├── docs/                          # design.md / development.md
+├── .github/workflows/ci.yml       # Windows build+test, macOS build-only
 ├── README.md
 └── LICENSE
 ```
@@ -80,7 +88,7 @@ cotcher/
   requests and renders results, so a long text B no longer freezes the window
 - Results return to the GUI thread through a signal and are rendered there —
   highlighting, clipboard writes, and paste injection all happen on the main thread
-- `controller.py` decides hit or miss, whether to copy, whether to paste, and which status
+- `controller.cpp` decides hit or miss, whether to copy, whether to paste, and which status
   line to write; the module does not depend on Qt, and both side effects (clipboard write,
   paste injection) are passed in with the call, so the window only renders what it returns.
   The controller holds no reference to the window — binding a window method into it would
@@ -163,10 +171,10 @@ proportionally, floored at 0.55.
 
 ### 3.2 Two-stage search
 
-0. Exact substring: before the fuzzy search, `str.find` scans text A for text B from the
-   cursor and, on a hit, returns the earliest occurrence directly. This both short-circuits
-   the common paste-back case and keeps uniform-repetition inputs walking from the front
-   instead of latching onto an identical tail window.
+0. Exact substring: before the fuzzy search, `std::u32string::find` scans text A for text B
+   from the cursor and, on a hit, returns the earliest occurrence directly. This both
+   short-circuits the common paste-back case and keeps uniform-repetition inputs walking
+   from the front instead of latching onto an identical tail window.
 1. Coarse: slide a window of core_mid length along text A in `coarse_stride` steps, score
    with `fuzz.WRatio`, and keep the best start positions (at most 48, at least 10); the
    current position and the end of text A are always included.
@@ -247,7 +255,7 @@ shortcut into the active window:
 
 | Platform | Implementation |
 | --- | --- |
-| Windows | `ctypes` injects Ctrl+V through `keybd_event` |
+| Windows | Win32 `keybd_event` injects Ctrl+V |
 | macOS | `osascript` makes System Events send Cmd+V |
 | Linux | unsupported; the status bar reports auto-paste failed/unsupported |
 
@@ -270,7 +278,7 @@ vertically centred, with the Fusion style and `assets/icon.svg` as its icon.
   is no record; filters `*.txt` and `*.md`
 - The directory is stored in QSettings (organisation `Cotcher`, application `TextMatcher`,
   key `last_directory`)
-- Decoding is tolerant of editor-produced files: `paths.read_text_file` tries UTF-8 with BOM
+- Decoding is tolerant of editor-produced files: `encoding::read_text_file` tries UTF-8 with BOM
   stripping, then GB18030, then the locale encoding, with a UTF-16 BOM check up front and a
   lossy UTF-8 final pass, so a reference file with a few bad bytes still opens
 

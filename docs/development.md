@@ -10,23 +10,24 @@ installation and usage, start with the [README](../README.md).
   - [1.1 Matcher tuning files](#11-matcher-tuning-files)
 - [2. Logging](#2-logging)
 - [3. Packaging, signing and release](#3-packaging-signing-and-release)
-  - [3.1 Redundancy check](#31-redundancy-check)
-  - [3.2 Artifacts](#32-artifacts)
-  - [3.3 PyInstaller arguments](#33-pyinstaller-arguments)
-  - [3.4 Icons](#34-icons)
-  - [3.5 Author signature](#35-author-signature)
-  - [3.6 Windows code signing](#36-windows-code-signing)
-  - [3.7 Continuous integration](#37-continuous-integration)
+  - [3.1 Build and package](#31-build-and-package)
+  - [3.2 Redundancy check](#32-redundancy-check)
+  - [3.3 Artifacts](#33-artifacts)
+  - [3.4 Qt runtime deployment](#34-qt-runtime-deployment)
+  - [3.5 Icons](#35-icons)
+  - [3.6 Author signature](#36-author-signature)
+  - [3.7 Windows code signing](#37-windows-code-signing)
+  - [3.8 Continuous integration](#38-continuous-integration)
 - [4. Tests](#4-tests)
 
 ## 1. Configuration reference
 
 The project has three "config"-shaped surfaces and it is worth keeping them
 straight: the root **`config.toml`** file holds the 13 startup keys the user
-can edit; the **`config.py`** module loads that file, clamps every value, and
-owns the `DEFAULT_APP_CONFIG` fallback; and the **`config/`** directory holds
+can edit; the **`config.cpp`** module loads that file, clamps every value, and
+owns the `default_app_config()` fallback; and the **`config/`** directory holds
 the algorithm's tuning TOML (`defaults.toml` baseline + `matcher_params.toml`
-override) which is loaded by `params.py`. They share a name but not a purpose
+override) which is loaded by `params.cpp`. They share a name but not a purpose
 — a user editing startup behaviour touches only `config.toml`; a maintainer
 re-tuning the matcher touches only the `config/` directory. `QSettings`, which
 remembers UI geometry between runs, is a fourth and separate store.
@@ -36,12 +37,11 @@ package and holding 13 keys. Lookup order:
 
 1. `config.toml` next to the executable — drop it beside the exe after packaging to change
    parameters without rebuilding
-2. The copy bundled in the package (injected by `tools/build.py` through
-   `--add-data=config.toml:.`; under onefile it unpacks to a temporary directory and is
-   deleted on exit)
-3. The repository root when running from source
+2. The copy installed beside the executable by CMake (`install(FILES config.toml DESTINATION .)`)
+3. The repository root when running from source (`paths::resolve_asset_path`, anchored at
+   `COTCHER_ASSET_DIR`)
 
-If all three miss, the built-in `DEFAULT_APP_CONFIG` in `config.py` applies. A missing
+If all three miss, the built-in `default_app_config()` in `config.cpp` applies. A missing
 key, a typo, or an out-of-range value falls back to the same-named default and is written
 to the log (see [Logging](#2-logging)); nothing raises. UI changes affect only the current
 run and are **never written back** to this file.
@@ -65,40 +65,39 @@ run and are **never written back** to this file.
 `similarity_threshold` is a ratio, not a percentage: `0.8` matches the UI's `80%`, while
 `80` is clamped to `1.00` with a log line and no silent conversion. `min_width` /
 `min_height` collapse rather than clamp: a value above `width` / `height` loses to the
-latter. A boolean is read strictly — since `bool` is a subclass of `int`, the numeric
-reader must exclude `bool` before accepting an integer.
+latter. A boolean is read strictly from the TOML type — an integer never substitutes for a
+boolean key.
 
-`config.toml` and `DEFAULT_APP_CONFIG` in `config.py` are two parallel sources of defaults
+`config.toml` and `default_app_config()` in `config.cpp` are two parallel sources of defaults
 that must stay in sync — a test asserts they are equal.
 
 ### 1.1 Matcher tuning files
 
 The algorithm's numeric knobs (window ratios, strides, gates, weights, punctuation sets
-and so on) used to sit as module-level constants at the top of `matcher.py`. They now
-live as two TOML files in **`config/`**, surfaced through `params.py`, which re-exports
-every value under the same UPPER_CASE names so `matcher.py` and its callers stay
+and so on) live as two TOML files in **`config/`**, surfaced through `params.cpp`, which
+exposes every value under the same UPPER_CASE names so `matcher.cpp` and its callers stay
 unchanged:
 
-- `config/defaults.toml` — the **baseline** the loader reads to build `DEFAULT_PARAMS`.
-  There is no inline copy of these numbers in Python any more, so this file is treated
-  as mandatory infrastructure: if it is missing or malformed, `params.py` logs the
-  failure and raises at import rather than let the app match on an incomplete set of
+- `config/defaults.toml` — the **baseline** the loader reads to build `default_params()`.
+  There is no inline copy of these numbers in C++ any more, so this file is treated
+  as mandatory infrastructure: if it is missing or malformed, `params.cpp` logs the
+  failure and raises rather than let the app match on an incomplete set of
   numbers. A build that forgot to bundle it must fail loudly.
 - `config/matcher_params.toml` — the **override** merged on top of the baseline. It
   ships empty (no overrides). To tune a knob, add only that section and key here; the
   baseline is the reference for what is valid.
 
-The override is looked up the same way `config.toml` is: under a frozen build the copy in
+The override is looked up the same way `config.toml` is: in a deployed build the copy in
 `<exe>/config/` wins (so a released app can be re-tuned without a rebuild), otherwise the
-bundled copy under `_MEIPASS/config/`, and from source the repository's `config/`. If the
+repository's `config/` resolved through `paths::resolve_asset_path`. If the
 override is missing, malformed, or a value has the wrong type, that key falls back to the
 baseline value and the rejection is logged to `cotcher.log`; the override never raises.
 
 The merge is deliberately strict: an override is accepted only where it has the same shape
 as the baseline, `bool` never substitutes for `int` or `float`, an integer is promoted to
 `float` when the baseline value is `float`, and single-character list values (the
-apostrophe forms) reject empty or multi-character entries. `tests/test_params.py` locks
-these behaviours in, asserts `config/defaults.toml` is the source of `DEFAULT_PARAMS`, and
+apostrophe forms) reject empty or multi-character entries. `tests/test_params.cpp` locks
+these behaviours in, asserts `config/defaults.toml` is the source of `default_params()`, and
 asserts the shipped override introduces no unknown keys.
 
 ## 2. Logging
@@ -106,80 +105,86 @@ asserts the shipped override introduces no unknown keys.
 Diagnostics go to `cotcher.log` next to the executable, or to `logs/cotcher.log` when
 running from source. The file rotates at 512 KiB and keeps 3 backups.
 
-Builds use `--windowed`, where PyInstaller sets `sys.stdout` / `sys.stderr` to `None` and
-built-in `print()` is silently dropped — this file is therefore the GUI build's only
-after-the-fact trail. It records:
+The Windows GUI build uses the `WIN32` executable subsystem, so there is no console and
+`stderr` is unavailable — this file is therefore the GUI build's only after-the-fact
+trail. It records:
 
 - `config.toml` read failures, plus each key's range clamp and type fallback
 - Clipboard polling errors and auto-paste failures
-- Match and result-rendering exceptions, with tracebacks
+- Match and result-rendering exceptions
 
 Each line is `time level logger: message`. If the log path is not writable (a read-only
 install directory, for example) records are dropped and the program still starts.
 
 ## 3. Packaging, signing and release
 
+### 3.1 Build and package
+
 ```bash
-uv run python tools/build.py
+cmake --preset windows-ucrt64
+cmake --build --preset windows-ucrt64 --target package
 ```
 
-The flow is: clean `build/` `dist/` `__pycache__/` → PyInstaller → author signature →
-optional Windows code signing → `dist/` redundancy check → size report → platform
-installer. Any failing step exits non-zero.
+CMake builds three targets: `cotcher_core` (the Qt-free algorithm/static library),
+`cotcher` (the Qt Widgets GUI executable), and `cotcher_pack` (a small CLI carrying the
+testable packaging logic). The `package` target runs CPack, whose install rules:
 
-### 3.1 Redundancy check
+1. Install `cotcher`, `config.toml`, and the `config/` and `assets/` directories
+2. Run `windeployqt`/`macdeployqt` to bundle the Qt runtime beside the executable
+3. Apply the author signature (macOS plist) and optional Windows code signing
+4. Run `cotcher_pack clean-dist` (redundancy check) and `cotcher_pack analyze` (size report)
+
+Any failing install step exits non-zero. The packaging logic itself lives in
+`src/packaging.cpp` behind injectable hooks and is covered by `tests/test_packaging.cpp`;
+`src/pack_main.cpp` is the thin CLI wrapper CPack invokes.
+
+### 3.2 Redundancy check
 
 The check **reports only, never deletes** by default: every hit is listed, and deletion
-needs `COTCHER_CLEAN_DIST=1`. Pattern-based bulk deletion is unsafe for frozen artifacts —
-a `--onedir` bundle keeps `*.pyd` / `*.so` / `*.dylib` right beside the executable, and
-removing them breaks the artifact while the build still reports success. Use PyInstaller's
-`--exclude-module` to actually slim it down.
+needs `COTCHER_CLEAN_DIST=1`. Pattern-based bulk deletion is unsafe for a deployed bundle —
+it keeps shared libraries right beside the executable, and removing them breaks the
+artifact while the build still reports success. The matcher targets only never-loaded
+leftovers (`__pycache__`, `*.dist-info`, `*.egg-info`, `*.dSYM`, `*.pdb`, `*.pyc`, `*.pyo`);
+runtime libraries are never touched.
 
-### 3.2 Artifacts
+### 3.3 Artifacts
 
-| Platform | Artifact |
-| --- | --- |
-| Windows | `cotcher-windows.zip` (contains `dist/cotcher.exe`) |
-| macOS | `cotcher-macos.dmg` (UDZO, contains `dist/cotcher.app`) |
-| Linux | `cotcher-linux.tar.gz` (contains `dist/cotcher`) |
-
-Linux artifacts are not produced by Release: `release.yml` builds only on Windows and
-macOS; run `uv run python tools/build.py` on a Linux host when needed.
-
-### 3.3 PyInstaller arguments
-
-```bash
-python -m PyInstaller main.py \
-    --name=cotcher --windowed --onefile --clean --noconfirm \
-    --strip --optimize=2 --noupx \
-    --add-data=assets/icon.svg:assets \
-    --add-data=config.toml:. \
-    --add-data=config/defaults.toml:config \
-    --add-data=config/matcher_params.toml:config
-```
-
-`--add-data` uses `;` on Windows and `:` elsewhere. macOS additionally gets
-`--osx-bundle-identifier=com.cotcher.app`, plus `--icon=<generated .icns>` when available;
-Windows gets `--icon` when `assets/icon.ico` exists.
-
-### 3.4 Icons
-
-| Platform | Source | Fallback |
+| Platform | Artifact | Generator |
 | --- | --- | --- |
-| Windows | `assets/icon.ico` | omit `--icon` and use the PyInstaller default |
-| macOS | `assets/icon.svg` generates `assets/icon.icns`; an existing `.icns` is used directly | omit `--icon` when the SVG, a tool, or the conversion is missing |
+| Windows | `cotcher-windows.zip` (contains `cotcher.exe` + Qt runtime) | CPack ZIP |
+| macOS | `cotcher-macos.dmg` (contains `cotcher.app`) | CPack DragNDrop |
+| Linux | `cotcher-linux.tar.gz` (contains `cotcher`) | CPack TGZ |
 
-macOS icon generation relies on the system tools `rsvg-convert` and `iconutil`.
+Artifacts land under `build/<platform>/dist/`. CI builds the macOS target but does not run
+its packaging; produce the dmg on a macOS host with `--target package` when needed.
 
-### 3.5 Author signature
+### 3.4 Qt runtime deployment
 
-After building, `CotcherAuthorSignature` and `NSHumanReadableCopyright` are written into
-`dist/cotcher.app/Contents/Info.plist`, taking their values from `AUTHOR_SIGNATURE` in
-`tools/build.py`. A failure here only warns and does not stop the build.
+`windeployqt` (Windows) and `macdeployqt` (macOS) copy the Qt DLLs/dylibs, platform plugins
+(`platforms/qwindows.dll`), and image-format plugins into the install tree. CMake locates
+them with `find_program` and runs them in an `install(CODE ...)` step; a non-zero exit fails
+the install. The MSYS2 UCRT64 build additionally pulls in the MinGW runtime DLLs.
 
-### 3.6 Windows code signing
+### 3.5 Icons
 
-Off by default, explicitly enabled. It signs `dist/cotcher.exe` with a SHA256 file digest
+| Platform | Source | Handling |
+| --- | --- | --- |
+| Windows | `assets/icon.ico` | embedded through `win.rc.in` (`IDI_ICON1 ICON`); `cotcher_pack icon-windows` reports a missing file and falls back to the default |
+| macOS | `assets/icon.icns` | bundled into `cotcher.app/Contents/Resources`; `cotcher_pack icon-macos` can regenerate it from `assets/icon.svg` |
+
+macOS icon regeneration relies on the system tools `rsvg-convert` and `iconutil`; when
+either is missing the existing `.icns` is reused or the default icon is kept.
+
+### 3.6 Author signature
+
+On macOS, `CotcherAuthorSignature` and `NSHumanReadableCopyright` are written into
+`cotcher.app/Contents/Info.plist` with `PlistBuddy`, taking their values from
+`COTCHER_AUTHOR_SIGNATURE` in `CMakeLists.txt`. A failure here only warns and does not stop
+the build.
+
+### 3.7 Windows code signing
+
+Off by default, explicitly enabled. It signs `cotcher.exe` with a SHA256 file digest
 and a timestamp.
 
 | Variable | Meaning |
@@ -199,79 +204,79 @@ PowerShell example:
 $env:COTCHER_WINDOWS_SIGN = "1"
 $env:WINDOWS_SIGN_CERT_FILE = "C:\cert\cotcher.pfx"
 $env:WINDOWS_SIGN_CERT_PASSWORD = "your-password"
-python .\tools\build.py
+cmake --build --preset windows-ucrt64 --target package
 ```
 
-### 3.7 Continuous integration
+### 3.8 Continuous integration
 
 | Workflow | Trigger | Contents |
 | --- | --- | --- |
-| `ci.yml` | Push to `main`/`develop` (except `v*` tags), PR to `main` | On the windows-latest and macos-latest matrix: `uv sync --locked`, regression tests, and `uv run python tools/build.py` |
-| `release.yml` | `v*` tag push or manual dispatch | Creates a Release, builds on Windows and macOS, and uploads `cotcher-windows.zip` and `cotcher-macos.dmg` |
+| `ci.yml` | Push to `main`/`develop`, PR to `main` (paths: `src/**`, `tests/**`, `CMakeLists.txt`, `CMakePresets.json`, `win.rc.in`) | Windows (MSYS2 UCRT64): configure, build, `ctest`. macOS (Homebrew arm64): configure with `BUILD_TESTING=OFF` and build the `cotcher` target only |
 
-Both workflows pin Python 3.14.
+The Windows job installs `gcc`, `cmake`, `ninja`, `qt6-base`, `tomlplusplus`, and `catch`
+through `msys2/setup-msys2`; the macOS job installs `cmake`, `ninja`, `qt`, and
+`tomlplusplus` through Homebrew. `rapidfuzz-cpp` is fetched by CMake on both.
 
 ## 4. Tests
 
-Every layer has regression tests under `tests/`, using the standard library `unittest`
-with no extra dependencies:
+Every layer has regression tests under `tests/`, using Catch2 3:
 
 ```bash
-uv run python -m unittest discover -s tests -t .
+ctest --preset windows-ucrt64
 ```
 
-145 cases in seven suites, all passing: config 32, params 31, paths 5, matcher 35,
-controller 10, clipboard 5, build 27. Both `-t .` and `tests/__init__.py` are required
-for discovery to recurse.
+143 cases, all passing. The Qt-free core suites link only `cotcher_core`:
 
-Six of the seven suites need no Qt at all (config, params, paths, matcher, controller,
-build): with PySide6 and shiboken6 blocked through `sys.meta_path`, all 140 of their
-cases still pass and `sys.modules` ends up with zero Qt entries. Each can therefore run
-on a Python interpreter without PySide6 installed:
+| Suite | Cases | Covers |
+| --- | --- | --- |
+| `test_config.cpp` | 32 | defaults, range clamps, type fallbacks, log output, config/log lookup order |
+| `test_params.cpp` | 30 | matcher tuning loader: baseline source, per-key override merge and fallback |
+| `test_matcher.cpp` | 35 | chunked-match position advance, repeated content, window-plan and search-position assertions |
+| `test_controller.cpp` | 8 | result decisions and the four status-line branches |
+| `test_encoding.cpp` | 6 | reference-file decoding ladder: UTF-8 BOM, GB18030, UTF-16, lossy fallback |
+| `test_smoke.cpp` | 3 | text utilities and highlight token extraction |
+| `test_contract.cpp` | 1 | cross-language golden: 38 matcher cases regenerated by the C++ fixture generator |
+| `test_packaging.cpp` | 23 | dist helpers (size accounting, redundancy cleanup), env flags, icon lookup, signing gates |
 
-```bash
-python -m unittest tests.test_config
-python -m unittest tests.test_params
-python -m unittest tests.test_paths
-python -m unittest tests.test_matcher
-python -m unittest tests.test_controller
-python -m unittest tests.test_build
-```
+`test_clipboard.cpp` (5 cases) is the exception: the clipboard suppression state machine
+needs Qt (`QObject`/`QTimer`) but no `QApplication`, so it builds as a separate
+`cotcher_ui_tests` executable linking `Qt6::Widgets`. It still runs without a display.
 
-`tests/test_clipboard.py` is the exception: `clipboard.py` imports `PySide6.QtCore` and
-`PySide6.QtWidgets` at module scope, so the suite needs PySide6 importable. It still
-constructs `ClipboardMonitor` without a `QApplication` or event loop, so it runs without
-a display.
+The core suites need no Qt at all — `cotcher_core` is a plain static library with no Qt
+dependency, so they run on a host without Qt installed.
 
-- `tests/test_config.py` covers defaults, range clamps, type fallbacks, log output, and the
-  `config.toml` / `cotcher.log` lookup order (next to the executable → `_MEIPASS` →
+- `test_config.cpp` covers defaults, range clamps, type fallbacks, log output, and the
+  `config.toml` / `cotcher.log` lookup order (next to the executable → asset dir →
   built-in defaults)
-- `tests/test_params.py` covers the matcher tuning loader: `config/defaults.toml` is the
-  source of `DEFAULT_PARAMS` and its loader raises when the baseline file is missing or
+- `test_params.cpp` covers the matcher tuning loader: `config/defaults.toml` is the
+  source of `default_params()` and its loader raises when the baseline file is missing or
   malformed; the `config/matcher_params.toml` override merges per key,
   whole-file / per-section / per-key fallbacks reach the baseline, `bool` cannot substitute
   for a numeric key, `int` is promoted when the baseline is `float`, the shipped override
-  introduces no unknown keys, and the frozen lookup prefers the copy under `<exe>/config/`
-- `tests/test_paths.py` covers the reference-file decoding ladder: UTF-8 with and without
+  introduces no unknown keys, and the deployed lookup prefers the copy under `<exe>/config/`
+- `test_encoding.cpp` covers the reference-file decoding ladder: UTF-8 with and without
   a BOM, GB18030, UTF-16 with a BOM, and a lossy final pass for undecodable bytes. Every
   supported encoding decodes to the same text, so a file written by a Chinese Windows
   editor still loads as text A
-- `tests/test_clipboard.py` covers the self-copy suppression state machine (single
+- `test_clipboard.cpp` covers the self-copy suppression state machine (single
   consumption, clearing on timeout, staying armed on a content mismatch) and the
   poll-interval floor
-- `tests/test_matcher.py` covers chunked-match position advance and repeated-content
-  cases, including the uniform-repetition case that once needed an `expectedFailure`: the
-  exact-substring `str.find` fast path now returns the earliest occurrence, so the walk
-  starts from the front and later chunks keep their search space. The suite keeps both a
-  black-box layer and a white-box layer (window-plan and search-position assertions);
-  mutation runs showed the black-box assertions alone have no discriminating power there
-- `tests/test_controller.py` covers result decisions and the four status-line branches
+- `test_matcher.cpp` covers chunked-match position advance and repeated-content
+  cases, including the uniform-repetition case: the exact-substring fast path returns the
+  earliest occurrence, so the walk starts from the front and later chunks keep their search
+  space. The suite keeps both a black-box layer and a white-box layer (window-plan and
+  search-position assertions)
+- `test_controller.cpp` covers result decisions and the four status-line branches
   (auto-paste success, failure, not enabled, and miss). `MatchController` receives its two
   side effects as callables, so tests swap in recorders; a further assertion pins that the
   controller carries no instance state
-- `tests/test_build.py` covers the two `dist/` helpers in the build script (size accounting
-  and redundancy cleanup): both accept a `dist_dir` so they can point at a temporary
-  directory, and cleanup reports only by default
+- `test_packaging.cpp` covers the dist helpers (size accounting and redundancy cleanup),
+  env-flag parsing, icon lookup, and signing gates. The helpers accept injectable hooks
+  (platform, environment, tool discovery, removal, child-process execution) so tests pin
+  only what they need and point cleanup at a temporary directory
+- `test_contract.cpp` replays a 38-case golden (`tests/fixtures/contract.toml`) regenerated
+  by `src/gen_contract_fixtures.cpp` from the C++ `TextMatcher`, locking the algorithm's
+  numeric output against the original Python implementation
 
 The chunk diagnostics have a trap worth knowing: `CHUNK_SIZES` must all stay below
 `len(TARGET)`, otherwise a test falls back to a single block and silently stops covering

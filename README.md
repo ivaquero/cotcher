@@ -2,7 +2,7 @@
 
 Cotcher (Copy-and-Matcher) is a clipboard-driven text matching tool. It watches the system clipboard, finds the passage in a reference text file most similar to what you copied, and shows the result with shared words highlighted.
 
-Built with PySide6 (UI), rapidfuzz (fuzzy matching), and PyInstaller (packaging).
+Built with C++20 and Qt 6 Widgets (UI), rapidfuzz-cpp (fuzzy matching), and tomlplusplus (configuration). CMake builds the project and CPack plus `windeployqt`/`macdeployqt` package it.
 
 **New to Cotcher?** Start with [Quick start](#quick-start) and [Using Cotcher](#using-cotcher). Looking for internals? See [Design](docs/design.md) and [Development](docs/development.md).
 
@@ -17,14 +17,27 @@ Built with PySide6 (UI), rapidfuzz (fuzzy matching), and PyInstaller (packaging)
 
 ## Quick start
 
-Requires Python 3.14 or newer and [uv](https://docs.astral.sh/uv/).
+The algorithm core is Qt-free C++; the GUI shell uses Qt 6 Widgets. Dependencies are managed by the platform package manager — MSYS2 (UCRT64) on Windows, Homebrew on macOS — and CMake drives the build.
+
+Windows (MSYS2 UCRT64 shell):
 
 ```bash
-uv sync
-uv run python main.py
+pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,qt6-base,tomlplusplus,catch}
+cmake --preset windows-ucrt64
+cmake --build --preset windows-ucrt64
+./build/windows/cotcher.exe
 ```
 
-With `.venv` activated, `python main.py` works as well. To build a standalone executable instead, see [Build](#build).
+macOS (Homebrew):
+
+```bash
+brew install cmake ninja qt tomlplusplus catch2
+cmake --preset macos-arm64
+cmake --build --preset macos-arm64
+open build/macos/cotcher.app
+```
+
+`rapidfuzz-cpp` is fetched and pinned by CMake (`FetchContent`, v3.4.0); no separate install is needed. To build a standalone bundle instead, see [Build](#build).
 
 ## Using Cotcher
 
@@ -48,25 +61,25 @@ Algorithm-level tuning lives separately in `config/` (`defaults.toml` baseline p
 ## Build
 
 ```bash
-uv run python tools/build.py
+cmake --build --preset windows-ucrt64 --target package   # Windows
+cmake --build --preset macos-arm64 --target package      # macOS
 ```
 
-The script cleans, runs PyInstaller, applies the author signature and optional Windows code signing, then produces `cotcher-windows.zip`, `cotcher-macos.dmg`, or `cotcher-linux.tar.gz` for the host platform. PyInstaller arguments, icon conversion, signing variables, and the CI workflows are in [Packaging, signing and release](docs/development.md#3-packaging-signing-and-release).
+CPack installs the executable, `config.toml`, the `config/` and `assets/` directories, runs `windeployqt`/`macdeployqt` to bundle the Qt runtime, applies the author signature and optional Windows code signing, then runs the dist redundancy check and size report. The result is `cotcher-windows.zip`, `cotcher-macos.dmg`, or `cotcher-linux.tar.gz` under `build/<platform>/dist/`. Signing variables, icon handling, and the CI workflow are in [Packaging, signing and release](docs/development.md#3-packaging-signing-and-release).
 
 ## Tests
 
 ```bash
-uv run python -m unittest discover -s tests -t .
+ctest --preset windows-ucrt64
 ```
 
-145 tests across seven suites, all passing, covering the config layer, the matcher tuning loader, path resolution, the matching algorithm, result decisions, the clipboard suppression state machine, and the build script. Six of the seven suites need no Qt; see [Tests](docs/development.md#4-tests) for the breakdown and how to run them individually.
+143 Catch2 cases across the core and UI suites, all passing, covering the config layer, the matcher tuning loader, text decoding, the matching algorithm, result decisions, the clipboard suppression state machine, the packaging helpers, and a cross-language contract golden. The core suites need no Qt; see [Tests](docs/development.md#4-tests) for the breakdown and how to run them individually.
 
 ## Documentation
 
 - [README.md](README.md) — what Cotcher does, how to run it, and how to use it (this file)
 - [docs/design.md](docs/design.md) — module layering, execution model, matching algorithm, clipboard state machine, auto paste, and UI internals
 - [docs/development.md](docs/development.md) — configuration reference, logging, packaging/release pipeline, and the test net
-- [docs/technical.md](docs/technical.md) — redirect index to the two documents above
 
 ## License
 

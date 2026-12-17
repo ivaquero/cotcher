@@ -1,16 +1,24 @@
-name: C++ CI
+name: CI
 
 on:
   push:
     branches: [main, develop]
     paths:
-      - "cpp/**"
-      - ".github/workflows/cpp-ci.yml"
+      - "src/**"
+      - "tests/**"
+      - "CMakeLists.txt"
+      - "CMakePresets.json"
+      - "win.rc.in"
+      - ".github/workflows/ci.yml"
   pull_request:
     branches: [main]
     paths:
-      - "cpp/**"
-      - ".github/workflows/cpp-ci.yml"
+      - "src/**"
+      - "tests/**"
+      - "CMakeLists.txt"
+      - "CMakePresets.json"
+      - "win.rc.in"
+      - ".github/workflows/ci.yml"
 
 jobs:
   windows:
@@ -38,13 +46,13 @@ jobs:
             mingw-w64-ucrt-x86_64-catch
 
       - name: Configure
-        run: cmake -S cpp -B cpp/build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build/ci -G Ninja -DCMAKE_BUILD_TYPE=Release
 
       - name: Build
-        run: cmake --build cpp/build/ci
+        run: cmake --build build/ci
 
       - name: Test
-        run: ctest --test-dir cpp/build/ci --output-on-failure
+        run: ctest --test-dir build/ci --output-on-failure
 
   macos:
     name: macOS (Homebrew arm64, build only)
@@ -57,12 +65,10 @@ jobs:
         run: brew install cmake ninja qt tomlplusplus
 
       - name: Configure
-        working-directory: cpp
         run: >-
           cmake --preset macos-arm64
           -DBUILD_TESTING=OFF
           -DCMAKE_PREFIX_PATH="/opt/homebrew;/opt/homebrew/opt/qt"
 
       - name: Build
-        working-directory: cpp
         run: cmake --build --preset macos-arm64 --target cotcher

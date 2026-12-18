@@ -94,7 +94,6 @@ ctest --preset windows-ucrt64
 - [README.md](README.md) — what Cotcher does, how to run it, and how to use it (this file)
 - [docs/design.md](docs/design.md) — problem definition, design philosophy, algorithm pipeline, sorting/search/matching algorithms, and known boundaries
 - [docs/development.md](docs/development.md) — configuration reference, packaging, and the test net
-- [docs/development.zh.md](docs/development.zh.md) — 中文版开发文档
 
 ## License
 

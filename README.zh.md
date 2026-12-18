@@ -92,7 +92,7 @@ ctest --preset windows-ucrt64
 ## 文档
 
 - [README.zh.md](README.zh.md) —— 本文件
-- [docs/design.zh.md](docs/design.zh.md) —— 中文版设计说明（含算法设计理念）
+- [docs/design.zh.md](docs/design.zh.md) —— 中文版算法设计说明
 - [docs/development.zh.md](docs/development.zh.md) —— 中文版开发文档
 
 ## 许可证

@@ -212,10 +212,6 @@ const EnglishTokenizer& english_tokenizer() {
     return instance;
 }
 
-bool is_ascii_word_char(char32_t ch, const Tokenizer& tokenizer) {
-    return tokenizer.is_word_char(ch);
-}
-
 bool is_word_boundary(const std::u32string& text, int start, int end, const Tokenizer& tokenizer) {
     return tokenizer.is_boundary(text, start, end);
 }

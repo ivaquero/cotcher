@@ -53,23 +53,6 @@ TEST_CASE("env flags accept the same spellings and default to off", "[packaging]
     }
 }
 
-TEST_CASE("clean_build_files removes known artifact directories", "[packaging]") {
-    test_util::TempDir temp;
-    const fs::path root = temp.path();
-    for (const char* name : {"build", "dist", "__pycache__"}) {
-        make_file(root / name / "leftover.bin");
-    }
-    const fs::path keep = make_file(root / "config.toml");
-
-    const std::string out = packaging::clean_build_files(root);
-
-    for (const char* name : {"build", "dist", "__pycache__"}) {
-        REQUIRE_FALSE(fs::exists(root / name));
-    }
-    REQUIRE(fs::exists(keep));
-    REQUIRE(contains(out, "Deleted: dist"));
-}
-
 TEST_CASE("clean_unnecessary_files missing dist is a no-op", "[packaging]") {
     test_util::TempDir temp;
     const std::string out =
@@ -175,54 +158,6 @@ TEST_CASE("analyze_dist_size matches library names on whole path parts", "[packa
     REQUIRE_FALSE(contains(out, "Found 1 potentially unnecessary files"));
 }
 
-TEST_CASE("windows icon is skipped off windows", "[packaging]") {
-    test_util::TempDir temp;
-    const auto result =
-        packaging::prepare_windows_icon_ico(temp.path() / "icon.ico", make_hooks(Platform::MacOS));
-    REQUIRE(result.path.empty());
-}
-
-TEST_CASE("windows icon is returned when present", "[packaging]") {
-    test_util::TempDir temp;
-    const fs::path icon = make_file(temp.path() / "icon.ico");
-    const auto result = packaging::prepare_windows_icon_ico(icon, make_hooks(Platform::Windows));
-    REQUIRE(result.path == icon.string());
-}
-
-TEST_CASE("windows icon warns when missing", "[packaging]") {
-    test_util::TempDir temp;
-    const auto result =
-        packaging::prepare_windows_icon_ico(temp.path() / "no.ico", make_hooks(Platform::Windows));
-    REQUIRE(result.path.empty());
-    REQUIRE(contains(result.output, "not found"));
-}
-
-TEST_CASE("macos icon is skipped off macos", "[packaging]") {
-    test_util::TempDir temp;
-    const auto result = packaging::prepare_macos_icon_icns(
-        temp.path() / "icon.svg", temp.path() / "icon.icns", make_hooks(Platform::Windows));
-    REQUIRE(result.path.empty());
-}
-
-TEST_CASE("macos icon reuses an existing icns when the svg is gone", "[packaging]") {
-    test_util::TempDir temp;
-    const fs::path icns = make_file(temp.path() / "icon.icns");
-    const auto result = packaging::prepare_macos_icon_icns(temp.path() / "no.svg", icns,
-                                                          make_hooks(Platform::MacOS));
-    REQUIRE(result.path == icns.string());
-}
-
-TEST_CASE("macos icon warns when the conversion tools are absent", "[packaging]") {
-    test_util::TempDir temp;
-    const fs::path svg = make_file(temp.path() / "icon.svg");
-    Hooks hooks = make_hooks(Platform::MacOS);
-    hooks.which = [](const std::string&) { return false; };
-    const auto result =
-        packaging::prepare_macos_icon_icns(svg, temp.path() / "icon.icns", hooks);
-    REQUIRE(result.path.empty());
-    REQUIRE(contains(result.output, "missing tools"));
-}
-
 TEST_CASE("signing is skipped off windows", "[packaging]") {
     const auto result =
         packaging::sign_windows_executable("dist/cotcher.exe", make_hooks(Platform::MacOS));
@@ -252,6 +187,13 @@ TEST_CASE("signing fails without a certificate", "[packaging]") {
         exe, make_hooks(Platform::Windows, {{packaging::WINDOWS_SIGN_ENV, "1"}}));
     REQUIRE_FALSE(result.ok);
     REQUIRE(contains(result.output, "no certificate provided"));
+}
+
+TEST_CASE("the real runner refuses shell metacharacters", "[packaging]") {
+    const auto hooks = packaging::default_hooks();
+    const auto result = hooks.run({"echo", "safe&whoami"});
+    REQUIRE_FALSE(result.ok);
+    REQUIRE(contains(result.output, "unsafe"));
 }
 
 TEST_CASE("icu whitelist keeps break data, unicode tables and root/en/zh", "[packaging][icu]") {

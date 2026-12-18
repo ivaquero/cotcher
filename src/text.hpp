@@ -49,7 +49,6 @@ private:
 
 const EnglishTokenizer& english_tokenizer();
 
-bool is_ascii_word_char(char32_t ch, const Tokenizer& tokenizer = english_tokenizer());
 bool is_word_boundary(const std::u32string& text, int start, int end,
                       const Tokenizer& tokenizer = english_tokenizer());
 // Sorted, de-duplicated tokens longer than one character.

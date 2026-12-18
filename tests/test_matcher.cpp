@@ -205,18 +205,6 @@ TEST_CASE("target near the five percent mark at a hundred char chunk", "[matcher
     require_no_overshoot(build_document(5), TARGET, 100);
 }
 
-TEST_CASE("letters digits and underscore are word characters", "[matcher]") {
-    for (char32_t ch : {U'a', U'Z', U'7', U'_'}) {
-        REQUIRE(text::is_ascii_word_char(ch));
-    }
-}
-
-TEST_CASE("separators non-ascii and apostrophes are not word characters", "[matcher]") {
-    for (char32_t ch : {U' ', U'.', U'-', U'\'', U'é', U'中'}) {
-        REQUIRE_FALSE(text::is_ascii_word_char(ch));
-    }
-}
-
 TEST_CASE("a word glued to an underscore is not a whole word", "[matcher]") {
     REQUIRE_FALSE(text::is_word_boundary(U"the_var", 0, 3));
     REQUIRE_FALSE(text::is_word_boundary(U"var_the", 4, 7));
@@ -251,14 +239,6 @@ TEST_CASE("is_word_boundary honours the injected tokenizer", "[matcher]") {
     REQUIRE_FALSE(text::is_word_boundary(U"the_var", 0, 3));
     PretendChineseTokenizer fake;
     REQUIRE(text::is_word_boundary(U"the_var", 0, 3, fake));
-}
-
-TEST_CASE("is_ascii_word_char honours the injected tokenizer", "[matcher]") {
-    REQUIRE(text::is_ascii_word_char(U'a'));
-    REQUIRE_FALSE(text::is_ascii_word_char(U'一'));
-    PretendChineseTokenizer fake;
-    REQUIRE(text::is_ascii_word_char(U'一', fake));
-    REQUIRE_FALSE(text::is_ascii_word_char(U'a', fake));
 }
 
 TEST_CASE("an exact match scores one under a high threshold", "[matcher]") {

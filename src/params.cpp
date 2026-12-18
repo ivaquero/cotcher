@@ -1,5 +1,7 @@
 #include "params.hpp"
 
+#include <algorithm>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <type_traits>
@@ -60,7 +62,7 @@ bool is_compatible(const toml::node& base, const toml::node& value) {
     if (base.is_string()) {
         return value.is_string();
     }
-    if (const auto* base_array = base.as_array()) {
+    if (base.is_array()) {
         const auto* array = value.as_array();
         if (!array || array->empty()) {
             return false;
@@ -75,21 +77,34 @@ bool is_compatible(const toml::node& base, const toml::node& value) {
     return false;
 }
 
-double minimum_for(const std::string& path) {
+std::optional<double> minimum_for(const std::string& path) {
     const auto dot = path.rfind('.');
     const std::string key = dot == std::string::npos ? path : path.substr(dot + 1);
-    static const std::vector<std::string> clamped = {
-        "stride_divisor",      "step_divisor",        "length_step_divisor",
+    static const std::vector<std::string> positive = {
+        "stride_divisor",      "step_divisor",         "length_step_divisor",
         "backtrack_divisor",   "length_tolerance_divisor", "span_multiplier",
-        "candidates_per_core", "percent_scale",       "max_candidates",
+        "candidates_per_core", "percent_scale",        "max_candidates",
         "min_candidates",
     };
-    for (const auto& name : clamped) {
-        if (key == name) {
-            return 1.0;
-        }
+    static const std::vector<std::string> non_negative = {
+        "extension_sides",        "starts_per_coarse",   "extension_ratio",
+        "extension_min",       "min_radius",
+        "radius_factor",          "min_starts",          "edge_scan_max",
+        "punct_scan_max",         "min_expand",          "expand_ratio",
+        "score_tolerance",        "gate_best_slack",     "gate_threshold_slack",
+        "gate_absolute_min",      "min_ratio_floor",     "min_ratio_span",
+        "min_scale",              "base_min_ratio",      "base_max_ratio",
+        "backtrack_min",          "length_tolerance_min", "contiguous_slack",
+        "contiguous_override",    "ratio",               "weighted",
+        "partial",
+    };
+    if (std::find(positive.begin(), positive.end(), key) != positive.end()) {
+        return 1.0;
     }
-    return 0.0;  // no minimum
+    if (std::find(non_negative.begin(), non_negative.end(), key) != non_negative.end()) {
+        return 0.0;
+    }
+    return std::nullopt;
 }
 
 double numeric_value(const toml::node& node) {
@@ -157,15 +172,15 @@ void merge_value(toml::table& merged, const std::string& key, const toml::node& 
         insert_copy(merged, key, base);
         return;
     }
-    const double minimum = minimum_for(path);
-    if (minimum > 0.0 && override.is_number() && numeric_value(override) < minimum) {
+    const auto minimum = minimum_for(path);
+    if (minimum && override.is_number() && numeric_value(override) < *minimum) {
         logging::logf(LOGGER, logging::Level::Warning,
                       "Params %s = %s is below the minimum %g; using %g", path.c_str(),
-                      node_repr(override).c_str(), minimum, minimum);
+                      node_repr(override).c_str(), *minimum, *minimum);
         if (base.is_integer()) {
-            merged.insert(key, static_cast<int64_t>(minimum));
+            merged.insert(key, static_cast<int64_t>(*minimum));
         } else {
-            merged.insert(key, minimum);
+            merged.insert(key, *minimum);
         }
         return;
     }

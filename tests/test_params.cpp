@@ -237,6 +237,15 @@ TEST_CASE("zero divisor is raised to one", "[params]") {
     REQUIRE(any_contains(messages, "below the minimum"));
 }
 
+TEST_CASE("negative tunables are raised to zero", "[params]") {
+    const auto [merged, messages] =
+        merge_with(patched({{"context", toml::table{{"extension_sides", -2}}},
+                            {"recovery", toml::table{{"edge_scan_max", -8}}}}));
+    REQUIRE(merged["context"]["extension_sides"].value<int64_t>() == 0);
+    REQUIRE(merged["recovery"]["edge_scan_max"].value<int64_t>() == 0);
+    REQUIRE(any_contains(messages, "below the minimum"));
+}
+
 TEST_CASE("zero percent scale is raised to one", "[params]") {
     const auto [merged, messages] =
         merge_with(patched({{"scoring", toml::table{{"percent_scale", 0}}}}));

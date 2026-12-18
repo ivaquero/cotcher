@@ -6,6 +6,7 @@ installation and usage, start with the [README](../README.md).
 
 ## Contents
 
+- [Contents](#contents)
 - [1. Configuration reference](#1-configuration-reference)
   - [1.1 Matcher tuning files](#11-matcher-tuning-files)
 - [2. Logging](#2-logging)
@@ -47,21 +48,21 @@ key, a typo, or an out-of-range value falls back to the same-named default and i
 to the log (see [Logging](#2-logging)); nothing raises. UI changes affect only the current
 run and are **never written back** to this file.
 
-| Key | Table | Range | Default | Notes |
-| --- | --- | --- | --- | --- |
-| similarity_threshold | matcher | 0.01 ~ 1.00 | 0.8 | Similarity threshold as a ratio (UI shows percent, 0.8 = 80%) |
-| time_threshold | matcher | 1 ~ 60 | 20.0 | Search timeout, seconds |
-| chunk_size | matcher | 50 ~ 2000 | 100 | Chunk threshold for text B, characters |
-| candidate_window_width_percent | matcher | 50 ~ 200 | 100 | Candidate window width scale, integer percent; 100 does not scale |
-| auto_paste_enabled | ui | boolean | false | Auto paste checked at startup |
-| always_on_top | ui | boolean | true | Always on top checked at startup |
-| width | window | 200 ~ 10000 | 500 | Initial window width, pixels |
-| height | window | 200 ~ 10000 | 750 | Initial window height, pixels |
-| min_width | window | 100 ~ 10000 | 380 | Minimum window width; collapses to `width` when larger |
-| min_height | window | 100 ~ 10000 | 550 | Minimum window height; collapses to `height` when larger |
-| right_margin | window | 0 ~ 500 | 24 | Distance from the right screen edge, pixels |
-| clipboard_poll_interval | runtime | 50 ~ 60000 | 500 | Clipboard poll interval, milliseconds |
-| match_debounce | runtime | 1 ~ 60000 | 500 | Match debounce delay, milliseconds |
+| Key                            | Table   | Range       | Default | Notes                                                             |
+| ------------------------------ | ------- | ----------- | ------- | ----------------------------------------------------------------- |
+| similarity_threshold           | matcher | 0.01 ~ 1.00 | 0.8     | Similarity threshold as a ratio (UI shows percent, 0.8 = 80%)     |
+| time_threshold                 | matcher | 1 ~ 60      | 20.0    | Search timeout, seconds                                           |
+| chunk_size                     | matcher | 50 ~ 2000   | 100     | Chunk threshold for text B, characters                            |
+| candidate_window_width_percent | matcher | 50 ~ 200    | 100     | Candidate window width scale, integer percent; 100 does not scale |
+| auto_paste_enabled             | ui      | boolean     | false   | Auto paste checked at startup                                     |
+| always_on_top                  | ui      | boolean     | true    | Always on top checked at startup                                  |
+| width                          | window  | 200 ~ 10000 | 500     | Initial window width, pixels                                      |
+| height                         | window  | 200 ~ 10000 | 750     | Initial window height, pixels                                     |
+| min_width                      | window  | 100 ~ 10000 | 380     | Minimum window width; collapses to `width` when larger            |
+| min_height                     | window  | 100 ~ 10000 | 550     | Minimum window height; collapses to `height` when larger          |
+| right_margin                   | window  | 0 ~ 500     | 24      | Distance from the right screen edge, pixels                       |
+| clipboard_poll_interval        | runtime | 50 ~ 60000  | 500     | Clipboard poll interval, milliseconds                             |
+| match_debounce                 | runtime | 1 ~ 60000   | 500     | Match debounce delay, milliseconds                                |
 
 `similarity_threshold` is a ratio, not a percentage: `0.8` matches the UI's `80%`, while
 `80` is clamped to `1.00` with a log line and no silent conversion. `min_width` /
@@ -153,11 +154,11 @@ runtime libraries are never touched.
 
 ### 3.3 Artifacts
 
-| Platform | Artifact | Generator |
-| --- | --- | --- |
-| Windows | `cotcher-windows.zip` (contains `cotcher.exe` + Qt runtime) | CPack ZIP |
-| macOS | `cotcher-macos.dmg` (contains `cotcher.app`) | CPack DragNDrop |
-| Linux | `cotcher-linux.tar.gz` (contains `cotcher`) | CPack TGZ |
+| Platform | Artifact                                                    | Generator       |
+| -------- | ----------------------------------------------------------- | --------------- |
+| Windows  | `cotcher-windows.zip` (contains `cotcher.exe` + Qt runtime) | CPack ZIP       |
+| macOS    | `cotcher-macos.dmg` (contains `cotcher.app`)                | CPack DragNDrop |
+| Linux    | `cotcher-linux.tar.gz` (contains `cotcher`)                 | CPack TGZ       |
 
 Artifacts land under `build/<platform>/dist/`. CI builds the macOS target but does not run
 its packaging; produce the dmg on a macOS host with `--target package` when needed.
@@ -202,13 +203,13 @@ not the data DLL, so trimming locales and converters leaves Unicode behaviour in
 
 ### 3.6 Icons
 
-| Platform | Source | Handling |
-| --- | --- | --- |
-| Windows | `assets/icon.ico` | embedded through `win.rc.in` (`IDI_ICON1 ICON`); `cotcher_pack icon-windows` reports a missing file and falls back to the default |
-| macOS | `assets/icon.icns` | bundled into `cotcher.app/Contents/Resources`; `cotcher_pack icon-macos` can regenerate it from `assets/icon.svg` |
+| Platform | Source             | Handling                                               |
+| -------- | ------------------ | ------------------------------------------------------ |
+| Windows  | `assets/icon.ico`  | embedded through `win.rc.in` (`IDI_ICON1 ICON`)        |
+| macOS    | `assets/icon.icns` | bundled into `cotcher.app/Contents/Resources` by CMake |
 
-macOS icon regeneration relies on the system tools `rsvg-convert` and `iconutil`; when
-either is missing the existing `.icns` is reused or the default icon is kept.
+`main.cpp` falls back to the next available raster icon (`.ico`, then `.icns`) and
+finally the SVG when an icon cannot be loaded.
 
 ### 3.7 Author signature
 
@@ -222,13 +223,13 @@ the build.
 Off by default, explicitly enabled. It signs `cotcher.exe` with a SHA256 file digest
 and a timestamp.
 
-| Variable | Meaning |
-| --- | --- |
-| `COTCHER_WINDOWS_SIGN` | `1`/`true`/`yes`/`on` enables signing |
-| `WINDOWS_SIGN_CERT_FILE` | Certificate file (.pfx), optionally paired with `WINDOWS_SIGN_CERT_PASSWORD` |
-| `WINDOWS_SIGN_CERT_SHA1` | Certificate thumbprint, an alternative to the file |
-| `WINDOWS_SIGNTOOL_PATH` | `signtool` path, defaults to `signtool` on PATH |
-| `WINDOWS_SIGN_TIMESTAMP_URL` | Timestamp service, defaults to `http://timestamp.digicert.com` |
+| Variable                     | Meaning                                                                      |
+| ---------------------------- | ---------------------------------------------------------------------------- |
+| `COTCHER_WINDOWS_SIGN`       | `1`/`true`/`yes`/`on` enables signing                                        |
+| `WINDOWS_SIGN_CERT_FILE`     | Certificate file (.pfx), optionally paired with `WINDOWS_SIGN_CERT_PASSWORD` |
+| `WINDOWS_SIGN_CERT_SHA1`     | Certificate thumbprint, an alternative to the file                           |
+| `WINDOWS_SIGNTOOL_PATH`      | `signtool` path, defaults to `signtool` on PATH                              |
+| `WINDOWS_SIGN_TIMESTAMP_URL` | Timestamp service, defaults to `http://timestamp.digicert.com`               |
 
 Enabled without a certificate, or a non-zero `signtool` exit, fails the build with an error
 message.
@@ -244,11 +245,11 @@ cmake --build --preset windows-ucrt64 --target package
 
 ### 3.9 Continuous integration
 
-| Workflow | Trigger | Contents |
-| --- | --- | --- |
-| `ci.yml` | Push to `main`/`develop`, PR to `main` (paths: `src/**`, `tests/**`, `CMakeLists.txt`, `CMakePresets.json`, `win.rc.in`) | Windows (MSYS2 UCRT64): configure, build, `ctest`. macOS (Homebrew arm64): configure with `BUILD_TESTING=OFF` and build the `cotcher` target only |
-| `release.yml` | `v*` tag push or manual dispatch (version input) | Creates a GitHub Release, then builds and packages on Windows and macOS (`--target package`, `BUILD_TESTING=OFF`) and uploads `cotcher-windows.zip` and `cotcher-macos.dmg` |
-| `retry.yml` | `workflow_run` completion of CI/Release | If the first attempt failed, re-runs its failed jobs once (`run_attempt == 1` guard prevents loops) |
+| Workflow      | Trigger                                                                                                                  | Contents                                                                                                                                                                    |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ci.yml`      | Push to `main`/`develop`, PR to `main` (paths: `src/**`, `tests/**`, `CMakeLists.txt`, `CMakePresets.json`, `win.rc.in`) | Windows (MSYS2 UCRT64): configure, build, `ctest`. macOS (Homebrew arm64): configure with `BUILD_TESTING=OFF` and build the `cotcher` target only                           |
+| `release.yml` | `v*` tag push or manual dispatch (version input)                                                                         | Creates a GitHub Release, then builds and packages on Windows and macOS (`--target package`, `BUILD_TESTING=OFF`) and uploads `cotcher-windows.zip` and `cotcher-macos.dmg` |
+| `retry.yml`   | `workflow_run` completion of CI/Release                                                                                  | If the first attempt failed, re-runs its failed jobs once (`run_attempt == 1` guard prevents loops)                                                                         |
 
 The Windows job installs `gcc`, `cmake`, `ninja`, `qt6-base`, `tomlplusplus`, and `catch`
 through `msys2/setup-msys2`; the release job additionally lists `icu` explicitly because
@@ -276,18 +277,18 @@ Every layer has regression tests under `tests/`, using Catch2 3:
 ctest --preset windows-ucrt64
 ```
 
-148 cases, all passing. The Qt-free core suites link only `cotcher_core`:
+140 cases, all passing. The Qt-free core suites link only `cotcher_core`:
 
-| Suite | Cases | Covers |
-| --- | --- | --- |
-| `test_config.cpp` | 32 | defaults, range clamps, type fallbacks, log output, config/log lookup order |
-| `test_params.cpp` | 30 | matcher tuning loader: baseline source, per-key override merge and fallback |
-| `test_matcher.cpp` | 35 | chunked-match position advance, repeated content, window-plan and search-position assertions |
-| `test_controller.cpp` | 8 | result decisions and the four status-line branches |
-| `test_encoding.cpp` | 6 | reference-file decoding ladder: UTF-8 BOM, GB18030, UTF-16, lossy fallback |
-| `test_smoke.cpp` | 3 | text utilities and highlight token extraction |
-| `test_contract.cpp` | 1 | cross-language golden: 38 matcher cases regenerated by the C++ fixture generator |
-| `test_packaging.cpp` | 28 | dist helpers (size accounting, redundancy cleanup), env flags, icon lookup, signing gates, ICU whitelist and PE carve |
+| Suite                 | Cases | Covers                                                                                                                |
+| --------------------- | ----- | --------------------------------------------------------------------------------------------------------------------- |
+| `test_config.cpp`     | 32    | defaults, range clamps, type fallbacks, log output, config/log lookup order                                           |
+| `test_params.cpp`     | 31    | matcher tuning loader: baseline source, per-key override merge, range guards and fallback                             |
+| `test_matcher.cpp`    | 32    | chunked-match position advance, repeated content, window-plan and search-position assertions                          |
+| `test_controller.cpp` | 8     | result decisions and the four status-line branches                                                                    |
+| `test_encoding.cpp`   | 6     | reference-file decoding ladder: UTF-8 BOM, GB18030, UTF-16, lossy fallback                                            |
+| `test_smoke.cpp`      | 3     | text utilities and highlight token extraction                                                                         |
+| `test_contract.cpp`   | 1     | cross-language golden: 38 matcher cases regenerated by the C++ fixture generator                                      |
+| `test_packaging.cpp`  | 22    | dist helpers (size accounting, redundancy cleanup), env flags, shell-guard, signing gates, ICU whitelist and PE carve |
 
 `test_clipboard.cpp` (5 cases) is the exception: the clipboard suppression state machine
 needs Qt (`QObject`/`QTimer`) but no `QApplication`, so it builds as a separate

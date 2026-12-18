@@ -6,6 +6,8 @@ Built with C++20 and Qt 6 Widgets (UI), rapidfuzz-cpp (fuzzy matching), and toml
 
 **New to Cotcher?** Start with [Quick start](#quick-start) and [Using Cotcher](#using-cotcher). Looking for internals? See [Design](docs/design.md) and [Development](docs/development.md).
 
+中文文档：[README.zh.md](README.zh.md).
+
 ## What it does
 
 - Copy text in any application — no manual paste needed; Cotcher monitors the clipboard and searches automatically
@@ -16,6 +18,18 @@ Built with C++20 and Qt 6 Widgets (UI), rapidfuzz-cpp (fuzzy matching), and toml
 - Similarity, timeout, chunk size, and window width are adjustable in the UI
 
 ## Quick start
+
+### Install
+
+```powershell
+# Skip this line if Scoop is already installed
+irm get.scoop.sh | iex
+
+scoop bucket add extras-plus https://github.com/Scoopforge/Extras-Plus
+scoop install cotcher
+```
+
+### Build and Run
 
 The algorithm core is Qt-free C++; the GUI shell uses Qt 6 Widgets. Dependencies are managed by the platform package manager — MSYS2 (UCRT64) on Windows, Homebrew on macOS — and CMake drives the build.
 
@@ -73,11 +87,12 @@ CPack installs the executable, `config.toml`, the `config/` and `assets/` direct
 ctest --preset windows-ucrt64
 ```
 
-148 Catch2 cases across the core and UI suites, all passing, covering the config layer, the matcher tuning loader, text decoding, the matching algorithm, result decisions, the clipboard suppression state machine, the packaging helpers, and a cross-language contract golden. The core suites need no Qt; see [Tests](docs/development.md#4-tests) for the breakdown and how to run them individually.
+140 Catch2 cases across the core and UI suites, all passing, covering the config layer, the matcher tuning loader, text decoding, the matching algorithm, result decisions, the clipboard suppression state machine, the packaging helpers, and a cross-language contract golden. The core suites need no Qt; see [Tests](docs/development.md#4-tests) for the breakdown and how to run them individually.
 
 ## Documentation
 
 - [README.md](README.md) — what Cotcher does, how to run it, and how to use it (this file)
+- [README.zh.md](README.zh.md) — 中文版 README
 - [docs/design.md](docs/design.md) — module layering, execution model, matching algorithm, clipboard state machine, auto paste, and UI internals
 - [docs/development.md](docs/development.md) — configuration reference, logging, packaging/release pipeline, and the test net
 

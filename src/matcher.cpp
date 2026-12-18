@@ -151,8 +151,8 @@ std::pair<std::vector<int>, bool> TextMatcher::collect_coarse_starts(
     const std::set<int> forced_starts = {
         search_start_pos, std::max(search_start_pos, text_a_length - plan.core_mid_length)};
     for (int forced_start : forced_starts) {
-        const auto [window, last] = make_window(forced_start, plan.core_mid_length, plan.extra_length);
-        push(w_ratio(text_b, window), forced_start);
+        push(w_ratio(text_b, make_window(forced_start, plan.core_mid_length, plan.extra_length).first),
+             forced_start);
     }
 
     for (int window_start = search_start_pos; window_start < text_a_length;
@@ -160,8 +160,8 @@ std::pair<std::vector<int>, bool> TextMatcher::collect_coarse_starts(
         if (is_timeout(start_time, timeout_limit)) {
             return {{}, true};
         }
-        const auto [window, last] = make_window(window_start, plan.core_mid_length, plan.extra_length);
-        const double score = w_ratio(text_b, window);
+        const double score =
+            w_ratio(text_b, make_window(window_start, plan.core_mid_length, plan.extra_length).first);
         if (static_cast<int>(heap.size()) < max_candidates) {
             push(score, window_start);
         } else if (score > heap.front().first) {
@@ -392,25 +392,14 @@ std::tuple<std::u32string, double, int> TextMatcher::merge_chunk_matches(
     return {concat_match, concat_score, concat_end};
 }
 
-ChunkDebug TextMatcher::build_single_debug(const WindowPlan& plan, int coarse_candidates,
-                                           int evaluated_windows) const {
-    return ChunkDebug{plan.core_min_length, plan.core_max_length, plan.opened_min_length,
-                      plan.opened_max_length, coarse_candidates, evaluated_windows};
-}
-
 void TextMatcher::store_last_debug(const std::vector<ChunkDebug>& chunk_debugs) {
     if (chunk_debugs.empty()) {
         last_match_debug_.reset();
         return;
     }
-    WindowDebug debug{};
-    debug.chunk_count = static_cast<int>(chunk_debugs.size());
-    debug.core_min = chunk_debugs.front().core_min;
-    debug.core_max = chunk_debugs.front().core_max;
-    debug.opened_min = chunk_debugs.front().opened_min;
-    debug.opened_max = chunk_debugs.front().opened_max;
-    debug.coarse_candidates = 0;
-    debug.evaluated_windows = 0;
+    WindowDebug debug{static_cast<int>(chunk_debugs.size()),
+                      chunk_debugs.front().core_min, chunk_debugs.front().core_max,
+                      chunk_debugs.front().opened_min, chunk_debugs.front().opened_max, 0, 0};
     for (const auto& item : chunk_debugs) {
         debug.core_min = std::min(debug.core_min, item.core_min);
         debug.core_max = std::max(debug.core_max, item.core_max);
@@ -455,20 +444,6 @@ void TextMatcher::advance_search_position(int search_start_pos, int best_core_en
     last_search_end_pos = std::max(search_start_pos, limit);
 }
 
-std::pair<std::u32string, int> TextMatcher::finalize_best(const std::u32string& text_b,
-                                                          int search_start_pos,
-                                                          WindowSearch& state) {
-    if (state.opened_start >= 0 && state.opened_end > state.opened_start) {
-        const auto [match, start, end] =
-            recover_missing_edges(text_b, state.opened_start, state.opened_end);
-        state.match = match;
-        state.opened_end = end;
-        state.position = end - 1;
-    }
-    advance_search_position(search_start_pos, state.core_end, state.position);
-    return {state.match, state.position};
-}
-
 std::pair<MatchResult, std::optional<ChunkDebug>> TextMatcher::find_best_match_single(
     const std::u32string& text_b, bool start_from_last_pos, std::optional<double> timeout_limit) {
     const Clock::time_point start_time = Clock::now();
@@ -498,7 +473,8 @@ std::pair<MatchResult, std::optional<ChunkDebug>> TextMatcher::find_best_match_s
                 recover_missing_edges(text_b, opened_start, opened_end);
             const int position = rec_end - 1;
             advance_search_position(search_start_pos, core_end, position);
-            const ChunkDebug debug = build_single_debug(plan, 1, 1);
+            const ChunkDebug debug{plan.core_min_length, plan.core_max_length,
+                                   plan.opened_min_length, plan.opened_max_length, 1, 1};
             return {MatchResult{match, score_full_match_candidate(text_b, match), position,
                                 elapsed_seconds(start_time)},
                     debug};
@@ -518,13 +494,20 @@ std::pair<MatchResult, std::optional<ChunkDebug>> TextMatcher::find_best_match_s
     }
 
     const double search_time = elapsed_seconds(start_time);
-    const ChunkDebug debug_info =
-        build_single_debug(plan, static_cast<int>(coarse_starts.size()), state.evaluated_windows);
+    const ChunkDebug debug_info{plan.core_min_length, plan.core_max_length,
+                                plan.opened_min_length, plan.opened_max_length,
+                                static_cast<int>(coarse_starts.size()), state.evaluated_windows};
     if (timed_out || coarse_starts.empty() || state.similarity == 0.0) {
         return {MatchResult::miss(search_time), debug_info};
     }
 
-    finalize_best(text_b, search_start_pos, state);
+    if (state.opened_start >= 0 && state.opened_end > state.opened_start) {
+        const auto [match, start, end] =
+            recover_missing_edges(text_b, state.opened_start, state.opened_end);
+        state.match = match;
+        state.position = end - 1;
+    }
+    advance_search_position(search_start_pos, state.core_end, state.position);
     // Score the text that will actually be shown (and copied), not the window
     // with its context, so an exact hit can clear a high threshold.
     const double similarity =

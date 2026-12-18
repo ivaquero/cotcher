@@ -97,7 +97,9 @@ public:
             return;
         }
         const std::string line = format(record);
-        if (static_cast<std::size_t>(stream_.tellp()) + line.size() > LOG_MAX_BYTES) {
+        const auto position = stream_.tellp();
+        if (position >= 0 &&
+            static_cast<std::size_t>(position) + line.size() > LOG_MAX_BYTES) {
             rotate();
         }
         stream_ << line;

@@ -107,9 +107,18 @@ bool needs_quotes(const std::string& arg) {
     return arg.empty() || arg.find_first_of(" \t\"&|<>^") != std::string::npos;
 }
 
+// real_run goes through a shell. Refuse arguments that could break quoting
+// (cert passwords, tool paths and install paths all reach this point).
+bool unsafe_shell_arg(const std::string& arg) {
+    return arg.find_first_of("\"'&|<>^;$`!%") != std::string::npos;
+}
+
 CommandResult real_run(const std::vector<std::string>& cmd) {
     std::string shell_cmd;
     for (const auto& arg : cmd) {
+        if (unsafe_shell_arg(arg)) {
+            return {false, "Error: unsafe character in command argument\n"};
+        }
         if (!shell_cmd.empty()) {
             shell_cmd += ' ';
         }
@@ -204,20 +213,6 @@ std::vector<fs::path> collect_leftovers(const fs::path& dist) {
     return targets;
 }
 
-std::string clean_build_files(const fs::path& root, const Hooks& hooks) {
-    std::string out;
-    for (const char* name : {"build", "dist", "__pycache__"}) {
-        const fs::path target = root / name;
-        std::error_code ec;
-        if (fs::exists(target, ec)) {
-            std::string err;
-            hooks.remove(target, err);
-            out += std::string("Deleted: ") + name + "\n";
-        }
-    }
-    return out;
-}
-
 std::string clean_unnecessary_files(const fs::path& dist, const Hooks& hooks) {
     std::error_code ec;
     if (!fs::exists(dist, ec)) {
@@ -276,9 +271,39 @@ std::string analyze_dist_size(const fs::path& dist) {
     }
     std::sort(file_sizes.begin(), file_sizes.end(),
               [](const auto& a, const auto& b) { return a.second > b.second; });
+    const std::vector<std::string> libraries = {"numpy", "scipy",    "pandas",
+                                                "matplotlib", "tensorflow", "torch"};
+    const std::vector<std::string> dirs = {"__pycache__", "test", "tests", "doc", "docs",
+                                           "example", "examples", "demo", "demos"};
     std::uintmax_t total = 0;
-    for (const auto& [_, size] : file_sizes) {
+    bool scientific = false;
+    std::size_t debug_count = 0;
+    std::size_t unnecessary = 0;
+    for (const auto& [path, size] : file_sizes) {
         total += size;
+        const std::string text = path.string();
+        const std::string lname = lower(path.filename().string());
+        if (size > 5 * 1024 * 1024) {
+            for (const auto& lib : libraries) {
+                if (text.find(lib) != std::string::npos) {
+                    scientific = true;
+                }
+            }
+        }
+        if (ends_with(lname, ".pdb") || ends_with(lname, ".dSYM")) {
+            ++debug_count;
+        }
+        if (ends_with(lname, ".pyc") || ends_with(lname, ".pyo")) {
+            ++unnecessary;
+        } else {
+            for (const auto& part : path) {
+                const std::string lpart = lower(part.string());
+                if (std::find(dirs.begin(), dirs.end(), lpart) != dirs.end()) {
+                    ++unnecessary;
+                    break;
+                }
+            }
+        }
     }
     std::string out = "\nAnalyzing dist directory size...\n";
     out += "Total dist size: " + mb(total) + " MB\n";
@@ -292,121 +317,16 @@ std::string analyze_dist_size(const fs::path& dist) {
         out += line;
     }
     out += "\nOptimization suggestions:\n";
-    const std::vector<std::string> libraries = {"numpy", "scipy",    "pandas",
-                                                "matplotlib", "tensorflow", "torch"};
-    bool scientific = false;
-    for (const auto& [path, size] : file_sizes) {
-        if (size > 5 * 1024 * 1024) {
-            const std::string text = path.string();
-            for (const auto& lib : libraries) {
-                if (text.find(lib) != std::string::npos) {
-                    scientific = true;
-                }
-            }
-        }
-    }
     if (scientific) {
         out += "- Consider excluding large scientific libraries if not needed\n";
     }
-    std::size_t debug_count = 0;
-    for (const auto& [path, _] : file_sizes) {
-        const std::string text = path.string();
-        if (ends_with(text, ".pdb") || ends_with(text, ".dSYM")) {
-            ++debug_count;
-        }
-    }
     if (debug_count > 0) {
         out += "- Found " + std::to_string(debug_count) + " debug symbol files that can be removed\n";
-    }
-    const std::vector<std::string> dirs = {"__pycache__", "test", "tests", "doc", "docs",
-                                           "example", "examples", "demo", "demos"};
-    std::size_t unnecessary = 0;
-    for (const auto& [path, _] : file_sizes) {
-        const std::string name = path.filename().string();
-        const std::string lname = lower(name);
-        bool flagged = ends_with(lname, ".pyc") || ends_with(lname, ".pyo");
-        if (!flagged) {
-            for (const auto& part : path) {
-                const std::string lpart = lower(part.string());
-                if (std::find(dirs.begin(), dirs.end(), lpart) != dirs.end()) {
-                    flagged = true;
-                    break;
-                }
-            }
-        }
-        if (flagged) {
-            ++unnecessary;
-        }
     }
     if (unnecessary > 0) {
         out += "- Found " + std::to_string(unnecessary) + " potentially unnecessary files\n";
     }
     return out;
-}
-
-IconResult prepare_windows_icon_ico(const fs::path& ico_path, const Hooks& hooks) {
-    if (hooks.platform != Platform::Windows) {
-        return {"", ""};
-    }
-    std::error_code ec;
-    if (fs::exists(ico_path, ec)) {
-        return {ico_path.string(), ""};
-    }
-    return {"", "Warning: " + ico_path.string() + " not found. Using default Windows icon.\n"};
-}
-
-IconResult prepare_macos_icon_icns(const fs::path& svg_path, const fs::path& icns_path,
-                                   const Hooks& hooks) {
-    if (hooks.platform != Platform::MacOS) {
-        return {"", ""};
-    }
-    std::error_code ec;
-    const bool svg_exists = fs::exists(svg_path, ec);
-    if (!svg_exists && fs::exists(icns_path, ec)) {
-        return {icns_path.string(), ""};
-    }
-    if (!svg_exists) {
-        return {"", "Warning: " + svg_path.string() + " not found. Using default macOS icon.\n"};
-    }
-    std::vector<std::string> missing;
-    for (const char* tool : {"rsvg-convert", "iconutil"}) {
-        if (!hooks.which(tool)) {
-            missing.emplace_back(tool);
-        }
-    }
-    if (!missing.empty()) {
-        std::string joined;
-        for (std::size_t i = 0; i < missing.size(); ++i) {
-            if (i) {
-                joined += ", ";
-            }
-            joined += missing[i];
-        }
-        return {"", "Warning: missing tools for macOS icon generation (" + joined +
-                        "). Using default macOS icon.\n"};
-    }
-    const fs::path iconset = fs::path("build") / "icon.iconset";
-    fs::remove_all(iconset, ec);
-    fs::create_directories(iconset, ec);
-    for (int n : {16, 32, 128, 256, 512}) {
-        for (int scale : {1, 2}) {
-            const std::string suffix = scale == 2 ? "@2x" : "";
-            const std::string filename =
-                "icon_" + std::to_string(n) + "x" + std::to_string(n) + suffix + ".png";
-            const std::string px = std::to_string(n * scale);
-            const std::vector<std::string> args = {"rsvg-convert", "-w", px, "-h", px,
-                                                   svg_path.string(), "-o", (iconset / filename).string()};
-            if (!hooks.run(args).ok) {
-                return {"", "Warning: failed to render macOS icon PNG. Using default macOS icon.\n"};
-            }
-        }
-    }
-    const std::vector<std::string> iconutil = {"iconutil", "-c", "icns", iconset.string(), "-o",
-                                               icns_path.string()};
-    if (!hooks.run(iconutil).ok) {
-        return {"", "Warning: failed to build .icns icon. Using default macOS icon.\n"};
-    }
-    return {icns_path.string(), "Prepared macOS app icon: " + icns_path.string() + "\n"};
 }
 
 SignResult sign_windows_executable(const fs::path& exe_path, const Hooks& hooks) {

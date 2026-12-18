@@ -21,7 +21,6 @@ inline constexpr const char* CERT_PASSWORD_ENV = "WINDOWS_SIGN_CERT_PASSWORD";
 inline constexpr const char* CERT_SHA1_ENV = "WINDOWS_SIGN_CERT_SHA1";
 inline constexpr const char* TIMESTAMP_URL_ENV = "WINDOWS_SIGN_TIMESTAMP_URL";
 inline constexpr const char* DEFAULT_TIMESTAMP_URL = "http://timestamp.digicert.com";
-inline constexpr const char* AUTHOR_SIGNATURE = "Y\xc3\xa1ng X\xc4\xabnb\xc4\xabn";
 
 struct CommandResult {
     bool ok = false;
@@ -49,17 +48,8 @@ bool is_windows_sign_enabled(const Hooks& hooks = default_hooks());
 // because a deployed bundle needs them on disk.
 std::vector<fs::path> collect_leftovers(const fs::path& dist);
 
-std::string clean_build_files(const fs::path& root, const Hooks& hooks = default_hooks());
 std::string clean_unnecessary_files(const fs::path& dist, const Hooks& hooks = default_hooks());
 std::string analyze_dist_size(const fs::path& dist);
-
-struct IconResult {
-    std::string path;
-    std::string output;
-};
-IconResult prepare_windows_icon_ico(const fs::path& ico_path, const Hooks& hooks = default_hooks());
-IconResult prepare_macos_icon_icns(const fs::path& svg_path, const fs::path& icns_path,
-                                  const Hooks& hooks = default_hooks());
 
 struct SignResult {
     bool ok = false;

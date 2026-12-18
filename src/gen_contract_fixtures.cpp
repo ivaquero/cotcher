@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "matcher.hpp"
+#include "text.hpp"
 
 namespace {
 
@@ -62,24 +63,6 @@ std::u32string build_document(int percent, int length) {
     return head + TARGET + tail;
 }
 
-void append_utf8(std::string& out, char32_t ch) {
-    if (ch < 0x80) {
-        out += static_cast<char>(ch);
-    } else if (ch < 0x800) {
-        out += static_cast<char>(0xC0 | (ch >> 6));
-        out += static_cast<char>(0x80 | (ch & 0x3F));
-    } else if (ch < 0x10000) {
-        out += static_cast<char>(0xE0 | (ch >> 12));
-        out += static_cast<char>(0x80 | ((ch >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (ch & 0x3F));
-    } else {
-        out += static_cast<char>(0xF0 | (ch >> 18));
-        out += static_cast<char>(0x80 | ((ch >> 12) & 0x3F));
-        out += static_cast<char>(0x80 | ((ch >> 6) & 0x3F));
-        out += static_cast<char>(0x80 | (ch & 0x3F));
-    }
-}
-
 // A TOML basic string with the same escape set as json.dumps(ensure_ascii=False):
 // raw Unicode is legal, control characters become \uXXXX.
 std::string q(const std::u32string& text) {
@@ -99,7 +82,7 @@ std::string q(const std::u32string& text) {
                 std::snprintf(hexbuf, sizeof(hexbuf), "\\u%04x", static_cast<unsigned>(ch));
                 out += hexbuf;
             } else {
-                append_utf8(out, ch);
+                out += text::utf8_encode(std::u32string(1, ch));
             }
         }
     }
@@ -139,33 +122,17 @@ struct Case {
 
 std::vector<Case> build_cases() {
     std::vector<Case> cases;
-    const auto add = [&](std::string name, std::u32string text_a, std::u32string text_b,
+    const auto add = [&](std::string name, std::u32string a, std::u32string b,
                          double threshold = 0.8, int chunk = 100, double scale = 1.0,
                          bool from_last = true) {
-        Case c;
-        c.name = std::move(name);
-        c.text_a = std::move(text_a);
-        c.text_b = std::move(text_b);
-        c.threshold = threshold;
-        c.chunk = chunk;
-        c.scale = scale;
-        c.from_last = from_last;
-        cases.push_back(std::move(c));
+        cases.push_back({std::move(name), false, 0, 0, std::move(a), std::move(b),
+                         threshold, 20.0, chunk, scale, from_last});
     };
-    const auto add_doc = [&](std::string name, int percent, int length, std::u32string text_b,
+    const auto add_doc = [&](std::string name, int percent, int length, std::u32string b,
                              double threshold = 0.8, int chunk = 100, double scale = 1.0,
                              bool from_last = true) {
-        Case c;
-        c.name = std::move(name);
-        c.is_doc = true;
-        c.doc_percent = percent;
-        c.doc_length = length;
-        c.text_b = std::move(text_b);
-        c.threshold = threshold;
-        c.chunk = chunk;
-        c.scale = scale;
-        c.from_last = from_last;
-        cases.push_back(std::move(c));
+        cases.push_back({std::move(name), true, percent, length, {}, std::move(b),
+                         threshold, 20.0, chunk, scale, from_last});
     };
 
     add("exact-small", U"hello world", U"hello world");

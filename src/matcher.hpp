@@ -137,11 +137,7 @@ private:
                                                                int match_start, int match_end) const;
     double score_full_match_candidate(const std::u32string& text_b,
                                       const std::u32string& candidate_text) const;
-    ChunkDebug build_single_debug(const WindowPlan& plan, int coarse_candidates,
-                                  int evaluated_windows) const;
     void store_last_debug(const std::vector<ChunkDebug>& chunk_debugs);
-    std::pair<std::u32string, int> finalize_best(const std::u32string& text_b,
-                                                 int search_start_pos, WindowSearch& state);
     std::pair<MatchResult, std::optional<ChunkDebug>> find_best_match_single(
         const std::u32string& text_b, bool start_from_last_pos,
         std::optional<double> timeout_limit);

@@ -72,8 +72,16 @@ std::u32string strip(const std::u32string& text) {
     return text.substr(begin, end - begin);
 }
 
-std::u32string lower_text(const std::u32string& text) {
-    return QString::fromStdU32String(text).toLower().toStdU32String();
+// Tokens are ASCII word characters, so a simple ASCII fold keeps indices in
+// UTF-32 code points. Qt's toLower() can change length and would shift them.
+std::u32string ascii_lower(const std::u32string& text) {
+    std::u32string out = text;
+    for (char32_t& ch : out) {
+        if (ch >= U'A' && ch <= U'Z') {
+            ch += U'a' - U'A';
+        }
+    }
+    return out;
 }
 
 QWidget* build_spin_group(const QString& label_text, QSpinBox* spinbox,
@@ -102,7 +110,9 @@ MatchTask::MatchTask(MatchSignals* carrier, std::u32string text_a, std::u32strin
       time_threshold_(time_threshold),
       chunk_size_(chunk_size),
       window_width_scale_(window_width_scale) {
-    setAutoDelete(false);
+    // The pool frees the task after run() returns; deleting it from the
+    // finished slot would race with the worker still unwinding run().
+    setAutoDelete(true);
 }
 
 void MatchTask::run() {
@@ -144,7 +154,6 @@ MainWindow::MainWindow()
 
 MainWindow::~MainWindow() {
     match_pool_.waitForDone();
-    delete match_task_;
     delete match_signals_;
 }
 
@@ -459,20 +468,25 @@ void MainWindow::on_clipboard_text(const QString& text) {
 }
 
 void MainWindow::delayed_match() {
-    const std::u32string text_b = strip(text_b_edit_->toPlainText().toStdU32String());
-    if (!text_b.empty() && !text_a_content_.empty()) {
-        perform_match(text_b);
-    }
+    match_from_editor(false);
 }
 
 void MainWindow::manual_match() {
+    match_from_editor(true);
+}
+
+void MainWindow::match_from_editor(bool warn) {
     const std::u32string text_b = strip(text_b_edit_->toPlainText().toStdU32String());
     if (text_b.empty()) {
-        QMessageBox::warning(this, "Warning", "Please enter text to match first!");
+        if (warn) {
+            QMessageBox::warning(this, "Warning", "Please enter text to match first!");
+        }
         return;
     }
     if (text_a_content_.empty()) {
-        QMessageBox::warning(this, "Warning", "Please select a reference text file first!");
+        if (warn) {
+            QMessageBox::warning(this, "Warning", "Please select a reference text file first!");
+        }
         return;
     }
     perform_match(text_b);
@@ -490,16 +504,11 @@ void MainWindow::perform_match(const std::u32string& text_b) {
 }
 
 void MainWindow::start_match(const std::u32string& text_b) {
-    if (shutting_down_) {
-        return;
-    }
     match_in_flight_ = true;
     status_label_->setText("Status: Matching...");
-    delete match_task_;
-    match_task_ = new MatchTask(match_signals_, text_a_content_, text_b, similarity_threshold_,
-                                time_threshold_, chunk_size_,
-                                candidate_window_width_percent_ / 100.0);
-    match_pool_.start(match_task_);
+    match_pool_.start(new MatchTask(match_signals_, text_a_content_, text_b,
+                                    similarity_threshold_, time_threshold_, chunk_size_,
+                                    candidate_window_width_percent_ / 100.0));
 }
 
 void MainWindow::on_match_finished(const ui::MatchTaskResultPtr& result) {
@@ -555,17 +564,21 @@ void MainWindow::highlight_common_parts(const std::u32string& text_b,
     format_red.setFontWeight(QFont::Bold);
 
     const auto b_words = text::extract_highlight_tokens(text_b);
-    const std::u32string text_c_lower = lower_text(text::normalize_apostrophes(text_c));
+    const std::u32string text_c_lower = ascii_lower(text::normalize_apostrophes(text_c));
     for (const auto& word : b_words) {
-        const std::u32string word_lower = lower_text(word);
+        const std::u32string word_lower = ascii_lower(word);
         std::size_t start_pos = 0;
         while ((start_pos = text_c_lower.find(word_lower, start_pos)) != std::u32string::npos) {
             const int start = static_cast<int>(start_pos);
             const int end = start + static_cast<int>(word.size());
             if (text::is_word_boundary(text_c, start, end)) {
-                cursor.setPosition(start);
-                cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor,
-                                    static_cast<int>(word.size()));
+                // QTextCursor counts UTF-16 code units, not UTF-32 code points.
+                const int cursor_start =
+                    static_cast<int>(QString::fromStdU32String(text_c.substr(0, start)).size());
+                const int cursor_length = static_cast<int>(
+                    QString::fromStdU32String(text_c.substr(start, word.size())).size());
+                cursor.setPosition(cursor_start);
+                cursor.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, cursor_length);
                 cursor.setCharFormat(format_red);
             }
             ++start_pos;

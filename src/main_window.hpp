@@ -94,6 +94,7 @@ private:
     void on_clipboard_text(const QString& text);
     void delayed_match();
     void manual_match();
+    void match_from_editor(bool warn);
     void perform_match(const std::u32string& text_b);
     void start_match(const std::u32string& text_b);
     void on_match_finished(const ui::MatchTaskResultPtr& result);
@@ -113,7 +114,6 @@ private:
     QTimer match_debounce_timer_;
     QThreadPool match_pool_;
     MatchSignals* match_signals_;
-    MatchTask* match_task_ = nullptr;
     bool match_in_flight_ = false;
     std::optional<std::u32string> pending_text_b_;
     bool shutting_down_ = false;

@@ -62,7 +62,7 @@ open build/macos/cotcher.app
 
 窗口默认停靠在屏幕右侧边缘。**窗口置顶**、参数行，以及输入区与结果区之间可拖动的分隔条均可在界面中直接调整。界面中修改的匹配参数仅对当前运行生效，不会保存。
 
-进程内的完整流程（剪贴板轮询、防抖、分块与结果判定）见[执行模型](docs/design.md#2-execution-model)（英文）。
+剪贴板轮询、防抖与运行时执行模型见[运行时执行模型](docs/development.zh.md#2-运行时执行模型)；搜索流程本身见[算法流程](docs/design.zh.md#3-算法流程)。
 
 ## 配置
 
@@ -70,7 +70,7 @@ open build/macos/cotcher.app
 
 若要在不重新打包的情况下修改参数，可将 `config.toml` 放在可执行文件旁边，它会覆盖包内附带的副本。配置项缺失、拼写错误或超出范围时会回退到内置默认值并写入日志，不会抛出异常。
 
-算法层面的调参独立于上述文件，位于 `config/` 目录（`defaults.toml` 为基线，可选的 `matcher.toml` 用于覆盖）。完整的配置项表格及取值范围、三组名称相近的配置入口，以及 `cotcher.log` 日志说明，见[配置参考](docs/development.md#1-configuration-reference)（英文）与[日志](docs/development.md#2-logging)（英文）。
+算法层面的调参独立于上述文件，位于 `config/` 目录（`defaults.toml` 为基线，可选的 `matcher.toml` 用于覆盖）。完整的配置项表格及取值范围、三组名称相近的配置入口，见[配置参考](docs/development.zh.md#3-配置参考)。
 
 ## 打包
 
@@ -79,22 +79,20 @@ cmake --build --preset windows-ucrt64 --target package   # Windows
 cmake --build --preset macos-arm64 --target package      # macOS
 ```
 
-CPack 会安装可执行文件、`config.toml`、`config/` 与 `assets/` 目录，调用 `windeployqt`／`macdeployqt` 打包 Qt 运行时，写入作者签名与可选的 Windows 代码签名，然后执行分发目录冗余检查与体积报告。产物位于 `build/<平台>/dist/` 下，分别为 `cotcher-windows.zip`、`cotcher-macos.dmg` 或 `cotcher-linux.tar.gz`。签名变量、图标处理与 CI 流程见[打包、签名与发布](docs/development.md#3-packaging-signing-and-release)（英文）。
-
+CPack 会安装可执行文件、`config.toml`、`config/` 与 `assets/` 目录，调用 `windeployqt`／`macdeployqt` 打包 Qt 运行时，写入作者签名与可选的 Windows 代码签名，然后执行分发目录冗余检查与体积报告。产物位于 `build/<平台>/dist/` 下，分别为 `cotcher-windows.zip`、`cotcher-macos.dmg` 或 `cotcher-linux.tar.gz`。
 ## 测试
 
 ```bash
 ctest --preset windows-ucrt64
 ```
 
-核心与界面两套测试共有 140 个 Catch2 用例，全部通过，覆盖配置层、匹配器调参加载、文本解码、匹配算法、结果判定、剪贴板自我复制抑制状态机、打包辅助函数，以及一份跨语言契约基准。核心测试不需要 Qt；用例分解与单独运行方式见[测试](docs/development.md#4-tests)（英文）。
+核心与界面两套测试共有 140 个 Catch2 用例，全部通过，覆盖配置层、匹配器调参加载、文本解码、匹配算法、结果判定、剪贴板自我复制抑制状态机、打包辅助函数，以及一份跨语言契约基准。核心测试不需要 Qt；用例分解与单独运行方式见[测试](docs/development.zh.md#4-测试)。
 
 ## 文档
 
-- [README.md](README.md) —— 项目功能、运行与使用方式（英文）
 - [README.zh.md](README.zh.md) —— 本文件
-- [docs/design.md](docs/design.md) —— 模块分层、执行模型、匹配算法、剪贴板状态机、自动粘贴与界面内部实现（英文）
-- [docs/development.md](docs/development.md) —— 配置参考、日志、打包／发布流程与测试网络（英文）
+- [docs/design.zh.md](docs/design.zh.md) —— 中文版设计说明（含算法设计理念）
+- [docs/development.zh.md](docs/development.zh.md) —— 中文版开发文档
 
 ## 许可证
 

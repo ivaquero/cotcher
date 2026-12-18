@@ -62,7 +62,7 @@ open build/macos/cotcher.app
 
 The window docks to the right screen edge by default. **Always on top**, the parameter row, and the draggable splitter between input and result can all be adjusted in place. Match parameters changed in the UI apply to the current run only and are never saved.
 
-For the in-process flow (clipboard polling, debounce, chunking, and result decisions), see [Execution model](docs/design.md#2-execution-model).
+For clipboard polling, debounce and the runtime execution model, see [Runtime execution model](docs/development.md#2-runtime-execution-model); for the search pipeline itself, see [Algorithm pipeline](docs/design.md#3-algorithm-pipeline).
 
 ## Configuration
 
@@ -70,7 +70,7 @@ Startup defaults come from `config.toml` in the project root — the only user-f
 
 To change a parameter without rebuilding, place a `config.toml` next to the executable; it overrides the bundled copy. A missing key, a typo, or an out-of-range value falls back to the built-in default and is logged — nothing raises.
 
-Algorithm-level tuning lives separately in `config/` (`defaults.toml` baseline plus an optional `matcher.toml` override). The full key table with ranges and defaults, the three similarly named config surfaces, and the `cotcher.log` trail are documented in [Configuration reference](docs/development.md#1-configuration-reference) and [Logging](docs/development.md#2-logging).
+Algorithm-level tuning lives separately in `config/` (`defaults.toml` baseline plus an optional `matcher.toml` override). The full key table with ranges and defaults and the three similarly named config surfaces are documented in [Configuration reference](docs/development.md#3-configuration-reference).
 
 ## Build
 
@@ -79,8 +79,7 @@ cmake --build --preset windows-ucrt64 --target package   # Windows
 cmake --build --preset macos-arm64 --target package      # macOS
 ```
 
-CPack installs the executable, `config.toml`, the `config/` and `assets/` directories, runs `windeployqt`/`macdeployqt` to bundle the Qt runtime, applies the author signature and optional Windows code signing, then runs the dist redundancy check and size report. The result is `cotcher-windows.zip`, `cotcher-macos.dmg`, or `cotcher-linux.tar.gz` under `build/<platform>/dist/`. Signing variables, icon handling, and the CI workflow are in [Packaging, signing and release](docs/development.md#3-packaging-signing-and-release).
-
+CPack installs the executable, `config.toml`, the `config/` and `assets/` directories, runs `windeployqt`/`macdeployqt` to bundle the Qt runtime, applies the author signature and optional Windows code signing, then runs the dist redundancy check and size report. The result is `cotcher-windows.zip`, `cotcher-macos.dmg`, or `cotcher-linux.tar.gz` under `build/<platform>/dist/`. 
 ## Tests
 
 ```bash
@@ -92,9 +91,9 @@ ctest --preset windows-ucrt64
 ## Documentation
 
 - [README.md](README.md) — what Cotcher does, how to run it, and how to use it (this file)
-- [README.zh.md](README.zh.md) — 中文版 README
 - [docs/design.md](docs/design.md) — module layering, execution model, matching algorithm, clipboard state machine, auto paste, and UI internals
-- [docs/development.md](docs/development.md) — configuration reference, logging, packaging/release pipeline, and the test net
+- [docs/development.md](docs/development.md) — configuration reference and the test net
+- [docs/development.zh.md](docs/development.zh.md) — 中文版开发文档
 
 ## License
 

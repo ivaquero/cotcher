@@ -1,28 +1,173 @@
 # Cotcher — Development
 
-Engineering reference for maintainers: configuration, logging, packaging/signing/release,
-and the test net. For system design and behavior, see [design.md](design.md); for
+Engineering reference for maintainers: architecture, runtime behavior, configuration, and the test net. For the algorithm and its design
+rationale, see [design.md](design.md); 中文算法说明见 [design.zh.md](design.zh.md). For
 installation and usage, start with the [README](../README.md).
+
+中文版本：[development.zh.md](development.zh.md).
 
 ## Contents
 
-- [Contents](#contents)
-- [1. Configuration reference](#1-configuration-reference)
-  - [1.1 Matcher tuning files](#11-matcher-tuning-files)
-- [2. Logging](#2-logging)
-- [3. Packaging, signing and release](#3-packaging-signing-and-release)
-  - [3.1 Build and package](#31-build-and-package)
-  - [3.2 Redundancy check](#32-redundancy-check)
-  - [3.3 Artifacts](#33-artifacts)
-  - [3.4 Qt runtime deployment](#34-qt-runtime-deployment)
-  - [3.5 ICU data trimming (Windows)](#35-icu-data-trimming-windows)
-  - [3.6 Icons](#36-icons)
-  - [3.7 Author signature](#37-author-signature)
-  - [3.8 Windows code signing](#38-windows-code-signing)
-  - [3.9 Continuous integration](#39-continuous-integration)
+- [1. Architecture and module map](#1-architecture-and-module-map)
+- [2. Runtime execution model](#2-runtime-execution-model)
+  - [2.1 Input path: watch and trigger](#21-input-path-watch-and-trigger)
+  - [2.2 Clipboard monitoring and self-copy suppression](#22-clipboard-monitoring-and-self-copy-suppression)
+  - [2.3 Auto paste](#23-auto-paste)
+  - [2.4 Window and controls](#24-window-and-controls)
+    - [2.4.1 Reference file](#241-reference-file)
+    - [2.4.2 Parameter row](#242-parameter-row)
+    - [2.4.3 Input and result](#243-input-and-result)
+    - [2.4.4 Status bar](#244-status-bar)
+- [3. Configuration reference](#3-configuration-reference)
+  - [3.1 Matcher tuning files](#31-matcher-tuning-files)
 - [4. Tests](#4-tests)
 
-## 1. Configuration reference
+## 1. Architecture and module map
+
+The source is split into a Qt-free **algorithm core** (`cotcher_core`, a static library)
+and a **Qt Widgets GUI shell** (`cotcher`). Dependencies are one-way: the GUI shell
+(`main_window`, `clipboard_monitor`, `flow_layout`, `paste`) depends on the core;
+`controller` depends only on `matcher`'s data types; `matcher`, `text`, `encoding`,
+`params`, `config`, `paths`, and `logging` import no Qt. `packaging` is Qt-free too and is
+exercised both by the test suite and by the `cotcher_pack` CLI used during CPack install.
+The algorithm itself and its rationale are documented separately in [design.md](design.md).
+
+The core resolves resources through `paths::resolve_asset_path`: from source it anchors at
+the repository root (`COTCHER_ASSET_DIR`, baked in at compile time); in a deployed build it
+finds `config/defaults.toml` beside the executable — or in `Contents/Resources` inside a
+macOS `.app` — and uses that directory instead (`paths::is_deployed`). The executable path
+comes from `GetModuleFileNameW` (Windows), `_NSGetExecutablePath` (macOS) and
+`readlink("/proc/self/exe")` (Linux). This is what lets a released app be re-tuned by editing
+the files next to the exe without a rebuild.
+
+## 2. Runtime execution model
+
+- Searching runs in a **thread pool** (one serial worker); the GUI thread only dispatches
+  requests and renders results, so a long text B no longer freezes the window
+- Results return to the GUI thread through a signal and are rendered there —
+  highlighting, clipboard writes, and paste injection all happen on the main thread
+- `controller.cpp` decides hit or miss, whether to copy, whether to paste, and which status
+  line to write; the module does not depend on Qt, and both side effects (clipboard write,
+  paste injection) are passed in with the call, so the window only renders what it returns.
+  The controller holds no reference to the window — binding a window method into it would
+  create a `window → controller → window` cycle and change when Qt destroys the window
+- Only one match runs at a time: a text B arriving mid-run **keeps only the newest**, and
+  the earlier result is dropped along with its side effects, so continuous editing never
+  builds a queue
+- Closing the window waits for the in-flight match, bounded by that match's own time
+  threshold; the shutdown sequence is `shutting_down` → `disconnect` → `pool.clear()` →
+  `waitForDone()`
+
+The search itself is an algorithm-level data flow documented in
+[design.md §3](design.md#3-algorithm-pipeline); the runtime wraps it with input acquisition
+and result side effects.
+
+### 2.1 Input path: watch and trigger
+
+```mermaid
+flowchart TD
+    START(["Start Cotcher"]) --> PICK["Pick reference text file"]
+    PICK --> LOAD["text A = full file content"]
+    LOAD --> POLL[/"Poll clipboard every 500 ms"/]
+    POLL --> CHANGED{"Content changed?"}
+    CHANGED -- No --> POLL
+    CHANGED -- Yes --> SELF{"Change written by the app itself?"}
+    SELF -- Yes --> POLL
+    SELF -- No --> BLANK{"Content purely blank?"}
+    BLANK -- Yes --> POLL
+    BLANK -- No --> FEED["Fill Input Text and reset the 500 ms debounce"]
+    FEED --> FIRE{"Debounce elapsed or Match Now clicked"}
+    FIRE --> TEXTB(["text B = input pane content"])
+```
+
+- Unchanged content, self-written content, and blank content all loop back to polling without triggering a match
+- Every fill restarts the 500 ms debounce; only its expiry or a manual Match Now click actually enters matching
+
+### 2.2 Clipboard monitoring and self-copy suppression
+
+- Monitoring polls on the main thread with a QTimer, 500 ms by default (50 ms floor); a
+  content change fills the input pane and arms the 500 ms match debounce
+- Empty text never triggers a match
+- When the app writes the clipboard itself (auto-copying a result) it registers a
+  suppression entry: a window of `max(1.0, interval / 1000 + 0.2)` seconds, consumed once,
+  swallowing only the immediately following detection of the same content so a result is
+  not taken as the next text B
+- Stopping the monitor or closing the window clears the suppression state
+
+### 2.3 Auto paste
+
+After the result is written to the clipboard, an enabled Auto paste injects the paste
+shortcut into the active window:
+
+| Platform | Implementation                                                    |
+| -------- | ----------------------------------------------------------------- |
+| Windows  | Win32 `keybd_event` injects Ctrl+V                                |
+| macOS    | `osascript` makes System Events send Cmd+V                        |
+| Linux    | unsupported; the status bar reports auto-paste failed/unsupported |
+
+Auto paste is suppressed whenever Cotcher itself is the active window — a match
+triggered by typing in the input pane or clicking Match Now would otherwise paste the
+result back into its own read-only pane. Only the clipboard-monitor path, which leaves
+focus in the external application, actually injects the shortcut; the other paths still
+copy the result and report "Auto-copied to clipboard".
+
+### 2.4 Window and controls
+
+The window opens at 500 × 750 (minimum 380 × 550), docked to the right screen edge and
+vertically centred, with the Fusion style and `assets/icon.svg` as its icon.
+
+#### 2.4.1 Reference file
+
+- The label shows the selected filename; `Reference Text: No file selected` when none is
+  chosen
+- The file dialog defaults to the last used directory, or the program directory when there
+  is no record; filters `*.txt` and `*.md`
+- The directory is stored in QSettings (organisation `Cotcher`, application `TextMatcher`,
+  key `last_directory`)
+- Decoding is tolerant of editor-produced files: `encoding::read_text_file` tries UTF-8 with BOM
+  stripping, then GB18030, then the locale encoding, with a UTF-16 BOM check up front and a
+  lossy UTF-8 final pass, so a reference file with a few bad bytes still opens
+
+#### 2.4.2 Parameter row
+
+| Control       | Range                     | Default   | Effect                            |
+| ------------- | ------------------------- | --------- | --------------------------------- |
+| Similarity    | 1 ~ 100 %                 | 80 %      | Similarity threshold              |
+| Timeout       | 1 ~ 60 s                  | 20 s      | Match time limit                  |
+| Chunk         | 50 ~ 2000 chars (step 50) | 100       | Chunk size for text B             |
+| Win%          | 50 ~ 200 % (step 10)      | 100 %     | Candidate window width scale      |
+| Always on top | checked state             | checked   | Keep the window on top            |
+| Auto paste    | checked state             | unchecked | Paste automatically after a match |
+
+The Default column is the startup value taken from `config.toml`. The parameter row uses a
+flow layout and wraps as the window narrows.
+
+#### 2.4.3 Input and result
+
+A vertically draggable split:
+
+- Top: the editable Input Text pane (live character count `Length: N` in its top-right)
+  and the Match Now button
+- Bottom: the read-only Match Result pane and the Copy Result button
+
+#### 2.4.4 Status bar
+
+The left side is the status text, covering waiting for input, file load success or
+failure, match success (with the three auto-copy and auto-paste outcomes), no match, and
+copied to the clipboard; after a match it appends window diagnostics:
+
+```text
+Window length before expansion: X~Y, after expansion: A~B, chunks: N, coarse candidates: C, refined windows: R
+```
+
+`chunks: N` appears only when the run used more than one chunk.
+
+The right side is the monitor indicator:
+
+- `● Auto-monitoring clipboard` (green) — polling
+- `● Clipboard monitor stopped` (grey) — stopped
+
+## 3. Configuration reference
 
 The project has three "config"-shaped surfaces and it is worth keeping them
 straight: the root **`config.toml`** file holds the 13 startup keys the user
@@ -44,8 +189,8 @@ package and holding 13 keys. Lookup order:
    `COTCHER_ASSET_DIR`)
 
 If all three miss, the built-in `default_app_config()` in `config.cpp` applies. A missing
-key, a typo, or an out-of-range value falls back to the same-named default and is written
-to the log (see [Logging](#2-logging)); nothing raises. UI changes affect only the current
+key, a typo, or an out-of-range value falls back to the same-named default; nothing raises.
+UI changes affect only the current
 run and are **never written back** to this file.
 
 | Key                            | Table   | Range       | Default | Notes                                                             |
@@ -73,7 +218,7 @@ boolean key.
 `config.toml` and `default_app_config()` in `config.cpp` are two parallel sources of defaults
 that must stay in sync — a test asserts they are equal.
 
-### 1.1 Matcher tuning files
+### 3.1 Matcher tuning files
 
 The algorithm's numeric knobs (window ratios, strides, gates, weights, punctuation sets
 and so on) live as two TOML files in **`config/`**, surfaced through `params.cpp`, which
@@ -101,173 +246,6 @@ as the baseline, `bool` never substitutes for `int` or `float`, an integer is pr
 apostrophe forms) reject empty or multi-character entries. `tests/test_params.cpp` locks
 these behaviours in, asserts `config/defaults.toml` is the source of `default_params()`, and
 asserts the shipped override introduces no unknown keys.
-
-## 2. Logging
-
-Diagnostics go to `cotcher.log` next to the executable, or to `logs/cotcher.log` when
-running from source. The file rotates at 512 KiB and keeps 3 backups.
-
-The Windows GUI build uses the `WIN32` executable subsystem, so there is no console and
-`stderr` is unavailable — this file is therefore the GUI build's only after-the-fact
-trail. It records:
-
-- `config.toml` read failures, plus each key's range clamp and type fallback
-- Clipboard polling errors and auto-paste failures
-- Match and result-rendering exceptions
-
-Each line is `time level logger: message`. If the log path is not writable (a read-only
-install directory, for example) records are dropped and the program still starts.
-
-## 3. Packaging, signing and release
-
-### 3.1 Build and package
-
-```bash
-cmake --preset windows-ucrt64
-cmake --build --preset windows-ucrt64 --target package
-```
-
-CMake builds three targets: `cotcher_core` (the Qt-free algorithm/static library),
-`cotcher` (the Qt Widgets GUI executable), and `cotcher_pack` (a small CLI carrying the
-testable packaging logic). The `package` target runs CPack, whose install rules:
-
-1. Install `cotcher`, `config.toml`, and the `config/` and `assets/` directories
-   (on macOS these go inside `cotcher.app/Contents/Resources` so dragging the app to
-   Applications carries its config; elsewhere they sit beside the executable)
-2. Run `windeployqt`/`macdeployqt` to bundle the Qt runtime beside the executable
-3. Trim the ICU data DLL (Windows only, see [3.5](#35-icu-data-trimming-windows))
-4. Apply the author signature (macOS plist) and optional Windows code signing
-5. Run `cotcher_pack clean-dist` (redundancy check) and `cotcher_pack analyze` (size report)
-
-Any failing install step exits non-zero. The packaging logic itself lives in
-`src/packaging.cpp` behind injectable hooks and is covered by `tests/test_packaging.cpp`;
-`src/pack_main.cpp` is the thin CLI wrapper CPack invokes.
-
-### 3.2 Redundancy check
-
-The check **reports only, never deletes** by default: every hit is listed, and deletion
-needs `COTCHER_CLEAN_DIST=1`. Pattern-based bulk deletion is unsafe for a deployed bundle —
-it keeps shared libraries right beside the executable, and removing them breaks the
-artifact while the build still reports success. The matcher targets only never-loaded
-leftovers (`__pycache__`, `*.dist-info`, `*.egg-info`, `*.dSYM`, `*.pdb`, `*.pyc`, `*.pyo`);
-runtime libraries are never touched.
-
-### 3.3 Artifacts
-
-| Platform | Artifact                                                    | Generator       |
-| -------- | ----------------------------------------------------------- | --------------- |
-| Windows  | `cotcher-windows.zip` (contains `cotcher.exe` + Qt runtime) | CPack ZIP       |
-| macOS    | `cotcher-macos.dmg` (contains `cotcher.app`)                | CPack DragNDrop |
-| Linux    | `cotcher-linux.tar.gz` (contains `cotcher`)                 | CPack TGZ       |
-
-Artifacts land under `build/<platform>/dist/`. CI builds the macOS target but does not run
-its packaging; produce the dmg on a macOS host with `--target package` when needed.
-
-### 3.4 Qt runtime deployment
-
-`windeployqt` (Windows) and `macdeployqt` (macOS) copy the Qt DLLs/dylibs, platform plugins
-(`platforms/qwindows.dll`), and image-format plugins into the install tree. CMake locates
-them with `find_program` and runs them in an `install(CODE ...)` step; a non-zero exit fails
-the install. `windeployqt` does **not** deploy the MinGW compiler runtime the executable
-itself links (`libstdc++-6.dll`, `libgcc_s_seh-1.dll`, `libwinpthread-1.dll`), so a separate
-`install(FILES ...)` rule copies those three from the compiler's bin directory
-(`CMAKE_CXX_COMPILER`'s parent) into the install root. Without them the packaged exe fails
-to start on a machine without MSYS2.
-
-### 3.5 ICU data trimming (Windows)
-
-`windeployqt` copies the full ICU data DLL (`libicudt<ver>.dll`, ~32 MB at ICU 79), most of
-which Cotcher never loads: other locales, `.cnv` charset converters, transliteration and
-stringprep tables. The `package` flow rebuilds a smaller DLL in place, cutting it to
-~7.7 MB and the Windows zip from ~33 MB to ~25 MB. The version tracks the toolchain's ICU
-(the trim logic derives all names from the DLL filename, so it is version-agnostic).
-
-`cotcher_pack trim-icu <dll>` (logic in `src/packaging.cpp`, `trim_icu_data`) does the work:
-
-1. Carve the ICU `.dat` package out of the DLL's PE image — the section whose raw bytes
-   carry the package magic (`0x27da` at +2, `CmnD` at +12). The package fills the whole
-   section, so it is extracted on section boundaries, not to EOF.
-2. List the package items with `icupkg -l` and keep a whitelist (`icu_item_kept`): break
-   iterators including the CJK dictionaries (`brkitr/*`), algorithmic Unicode data
-   (`.icu`/`.nrm`/`.cfu`), global tables, and `root`/`en`/`zh` locales. Everything else is
-   removed with `icupkg -r --ignore-deps` (the dependency flag lets locale fallback chains
-   resolve to `root` instead of failing on a dropped sibling).
-3. Regenerate the DLL with `genccode` + `gcc -shared`, preserving the `icudt<ver>_dat`
-   export, and overwrite the deployed DLL.
-
-The carved `.dat` must be named `icudt<ver>l.dat` (e.g. `icudt79l.dat`) so `icupkg` infers
-the matching internal package prefix. The step needs `icupkg`, `genccode` and `gcc` on PATH
-(all present in the MSYS2 UCRT64 toolchain); a missing tool or DLL fails the install. It is
-Windows-only and a no-op success elsewhere. Case/property mappings live in `libicuuc` code,
-not the data DLL, so trimming locales and converters leaves Unicode behaviour intact.
-
-### 3.6 Icons
-
-| Platform | Source             | Handling                                               |
-| -------- | ------------------ | ------------------------------------------------------ |
-| Windows  | `assets/icon.ico`  | embedded through `win.rc.in` (`IDI_ICON1 ICON`)        |
-| macOS    | `assets/icon.icns` | bundled into `cotcher.app/Contents/Resources` by CMake |
-
-`main.cpp` falls back to the next available raster icon (`.ico`, then `.icns`) and
-finally the SVG when an icon cannot be loaded.
-
-### 3.7 Author signature
-
-On macOS, `CotcherAuthorSignature` and `NSHumanReadableCopyright` are written into
-`cotcher.app/Contents/Info.plist` with `PlistBuddy`, taking their values from
-`COTCHER_AUTHOR_SIGNATURE` in `CMakeLists.txt`. A failure here only warns and does not stop
-the build.
-
-### 3.8 Windows code signing
-
-Off by default, explicitly enabled. It signs `cotcher.exe` with a SHA256 file digest
-and a timestamp.
-
-| Variable                     | Meaning                                                                      |
-| ---------------------------- | ---------------------------------------------------------------------------- |
-| `COTCHER_WINDOWS_SIGN`       | `1`/`true`/`yes`/`on` enables signing                                        |
-| `WINDOWS_SIGN_CERT_FILE`     | Certificate file (.pfx), optionally paired with `WINDOWS_SIGN_CERT_PASSWORD` |
-| `WINDOWS_SIGN_CERT_SHA1`     | Certificate thumbprint, an alternative to the file                           |
-| `WINDOWS_SIGNTOOL_PATH`      | `signtool` path, defaults to `signtool` on PATH                              |
-| `WINDOWS_SIGN_TIMESTAMP_URL` | Timestamp service, defaults to `http://timestamp.digicert.com`               |
-
-Enabled without a certificate, or a non-zero `signtool` exit, fails the build with an error
-message.
-
-PowerShell example:
-
-```powershell
-$env:COTCHER_WINDOWS_SIGN = "1"
-$env:WINDOWS_SIGN_CERT_FILE = "C:\cert\cotcher.pfx"
-$env:WINDOWS_SIGN_CERT_PASSWORD = "your-password"
-cmake --build --preset windows-ucrt64 --target package
-```
-
-### 3.9 Continuous integration
-
-| Workflow      | Trigger                                                                                                                  | Contents                                                                                                                                                                    |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `ci.yml`      | Push to `main`/`develop`, PR to `main` (paths: `src/**`, `tests/**`, `CMakeLists.txt`, `CMakePresets.json`, `win.rc.in`) | Windows (MSYS2 UCRT64): configure, build, `ctest`. macOS (Homebrew arm64): configure with `BUILD_TESTING=OFF` and build the `cotcher` target only                           |
-| `release.yml` | `v*` tag push or manual dispatch (version input)                                                                         | Creates a GitHub Release, then builds and packages on Windows and macOS (`--target package`, `BUILD_TESTING=OFF`) and uploads `cotcher-windows.zip` and `cotcher-macos.dmg` |
-| `retry.yml`   | `workflow_run` completion of CI/Release                                                                                  | If the first attempt failed, re-runs its failed jobs once (`run_attempt == 1` guard prevents loops)                                                                         |
-
-The Windows job installs `gcc`, `cmake`, `ninja`, `qt6-base`, `tomlplusplus`, and `catch`
-through `msys2/setup-msys2`; the release job additionally lists `icu` explicitly because
-the ICU trim step needs `icupkg`/`genccode` (also a transitive `qt6-base` dependency). The
-macOS job installs `cmake`, `ninja`, `qt`, and `tomlplusplus` through Homebrew.
-`rapidfuzz-cpp` is fetched by CMake on both.
-
-`release.yml` builds the `package` target on each platform: CPack runs `windeployqt`/
-`macdeployqt`, the Windows ICU data trim, the author signature, optional signing, and the
-dist checks, then archives the bundle. The macOS job adds `/opt/homebrew/opt/qt/bin` to
-`PATH` so `find_program` locates `macdeployqt`. Assets land in `build/ci/dist/` (Windows)
-and `build/macos/dist/` (macOS) and are attached to the release with
-`softprops/action-gh-release`.
-
-macOS arm64 hosted runners intermittently fail to acquire a runner and time out in the
-queue. Because the job never starts, step-level retry cannot help; `retry.yml` instead
-re-runs the failed jobs once at the job level when the first attempt of CI or Release
-fails.
 
 ## 4. Tests
 

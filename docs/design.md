@@ -1,161 +1,151 @@
 # Cotcher — Design
 
-Engineering reference for contributors: module layering, the execution model, the matching
-algorithm, clipboard and auto-paste behavior, and UI internals. For installation and usage,
-start with the [README](../README.md); for configuration, packaging, and tests, see
-[development.md](development.md).
+Algorithm reference: the problem being solved, the design philosophy behind the matcher,
+the search pipeline, and the algorithm itself. Engineering concerns — module layout,
+threading, clipboard and paste handling, UI, configuration and tests — live in
+[development.md](development.md). For installation and usage, start with the
+[README](../README.md).
+
+中文版本：[design.zh.md](design.zh.md)；开发文档中文版：[development.zh.md](development.zh.md).
 
 ## Contents
 
-- [1. Module map and dependency layering](#1-module-map-and-dependency-layering)
-- [2. Execution model](#2-execution-model)
-  - [Watch and trigger](#watch-and-trigger)
-  - [Search and output](#search-and-output)
-- [3. Matching algorithm](#3-matching-algorithm)
-- [4. Clipboard monitoring and self-copy suppression](#4-clipboard-monitoring-and-self-copy-suppression)
-- [5. Auto paste](#5-auto-paste)
-- [6. UI internals](#6-ui-internals)
+- [1. Problem and scope](#1-problem-and-scope)
+- [2. Algorithm design philosophy](#2-algorithm-design-philosophy)
+- [3. Algorithm pipeline](#3-algorithm-pipeline)
+- [4. Matching algorithm](#4-matching-algorithm)
+- [5. Known boundaries](#5-known-boundaries)
 
-## 1. Module map and dependency layering
+## 1. Problem and scope
 
-The source is split into a Qt-free **algorithm core** (`cotcher_core`, a static library)
-and a **Qt Widgets GUI shell** (`cotcher`). Dependencies are one-way: the GUI shell
-(`main_window`, `clipboard_monitor`, `flow_layout`, `paste`) depends on the core;
-`controller` depends only on `matcher`'s data types; `matcher`, `text`, `encoding`,
-`params`, `config`, `paths`, and `logging` import no Qt. `packaging` is Qt-free too and is
-exercised both by the test suite and by the `cotcher_pack` CLI used during CPack install.
+The matcher solves a **local approximate-match problem**, not document alignment: given a
+large, mostly static reference text A and a short, user-copied text B, return the span C of A
+that best corresponds to B. Inputs are Unicode strings (`std::u32string`); the output is a
+`MatchResult` carrying C, its similarity, the end index in A, and elapsed time.
 
-The core resolves resources through `paths::resolve_asset_path`: from source it anchors at
-the repository root (`COTCHER_ASSET_DIR`, baked in at compile time); in a deployed build it
-finds `config/defaults.toml` beside the executable — or in `Contents/Resources` inside a
-macOS `.app` — and uses that directory instead (`paths::is_deployed`). The executable path
-comes from `GetModuleFileNameW` (Windows), `_NSGetExecutablePath` (macOS) and
-`readlink("/proc/self/exe")` (Linux). This is what lets a released app be re-tuned by editing
-the files next to the exe without a rebuild.
+Two constraints shape every algorithm choice: C must be trustworthy enough to paste into
+another application, and the answer must arrive inside an interactive time budget (default
+20 s). Explicit non-goals are whole-document alignment, reconstructing heavily reordered
+input, and semantic paraphrase matching.
 
-```text
-cotcher/
-├── CMakeLists.txt                 # Build: cotcher_core / cotcher / cotcher_pack / tests / CPack
-├── CMakePresets.json              # windows-ucrt64 (MSYS2) and macos-arm64 (Homebrew) presets
-├── win.rc.in                      # Windows resource script: embeds assets/icon.ico
-├── src/
-│   ├── main.cpp                   # Entry point: logging, QApplication, icon, MainWindow
-│   ├── main_window.{hpp,cpp}      # Window, thread-pool bridge: MainWindow / MatchSignals / MatchTask
-│   ├── matcher.{hpp,cpp}          # Matching algorithm, no Qt: TextMatcher / run_match / MatchResult
-│   ├── controller.{hpp,cpp}       # Result decisions and wording, no Qt: MatchController
-│   ├── clipboard_monitor.{hpp,cpp}# Clipboard polling and self-copy suppression (Qt QTimer)
-│   ├── paste.{hpp,cpp}            # Paste-key injection, branched per platform: auto_paste()
-│   ├── flow_layout.{hpp,cpp}      # Flow layout for the parameter row: FlowLayout
-│   ├── config.{hpp,cpp}           # Config layer: defaults, config.toml reading/clamping, logging setup
-│   ├── params.{hpp,cpp}           # Matcher tuning loader: config/defaults.toml + override, no Qt
-│   ├── paths.{hpp,cpp}            # Resource path resolution, source runs and deployed builds alike
-│   ├── encoding.{hpp,cpp}         # Reference-file decoding ladder (UTF-8/GB18030/UTF-16/lossy)
-│   ├── text.{hpp,cpp}             # Text utilities and highlight token extraction
-│   ├── logging.{hpp,cpp}          # Sink-based logger, no Qt
-│   ├── packaging.{hpp,cpp}        # Dist cleanup/size analysis, icon lookup, signing, ICU trim (injectable hooks)
-│   ├── pack_main.cpp              # cotcher_pack CLI wrapping the packaging library
-│   └── gen_contract_fixtures.cpp  # Regenerates tests/fixtures/contract.toml from the C++ matcher
-├── config.toml                    # External source of startup defaults, shipped with the package
-├── config/                        # Matcher tuning TOML, shipped with the package
-│   ├── defaults.toml              # Baseline tuning constants (default_params() is loaded from here)
-│   └── matcher.toml               # Editable override merged on top of defaults.toml (ships empty)
-├── tests/
-│   ├── fixtures/
-│   │   ├── reference.txt          # Manual GUI run: reference text A
-│   │   ├── input.txt              # Manual GUI run: text B, about 85 % of text A
-│   │   └── contract.toml          # Cross-language matcher golden (38 cases)
-│   ├── test_util.hpp              # TempDir and shared test helpers
-│   ├── test_config.cpp            # Config layer regression tests
-│   ├── test_params.cpp            # Matcher tuning loader: TOML overrides, per-key fallback, lookup
-│   ├── test_encoding.cpp          # Reference-file decoding ladder
-│   ├── test_matcher.cpp           # Chunked matching regression tests, algorithm layer only
-│   ├── test_controller.cpp        # Result decisions and wording branches, policy layer only
-│   ├── test_smoke.cpp             # Text utilities and highlight tokens
-│   ├── test_contract.cpp          # Replays the matcher golden
-│   ├── test_packaging.cpp         # Packaging helper regression tests (injectable hooks)
-│   └── test_clipboard.cpp         # Self-copy suppression state machine; needs Qt but no QApplication
-├── assets/
-│   ├── icon.svg                   # Source icon (window icon, also the macOS .icns source)
-│   ├── icon.icns                  # macOS icon
-│   └── icon.ico                   # Windows icon
-├── docs/                          # design.md / development.md
-├── .github/workflows/             # ci.yml (build+test) and release.yml (build+publish)
-├── README.md
-└── LICENSE
-```
+The implementation resolves the tension between precision and latency with a small set of
+deliberate choices; the reasoning is in [section 2](#2-algorithm-design-philosophy), the
+mechanics in [section 4](#4-matching-algorithm).
 
-## 2. Execution model
+## 2. Algorithm design philosophy
 
-- Searching runs in a **thread pool** (one serial worker); the GUI thread only dispatches
-  requests and renders results, so a long text B no longer freezes the window
-- Results return to the GUI thread through a signal and are rendered there —
-  highlighting, clipboard writes, and paste injection all happen on the main thread
-- `controller.cpp` decides hit or miss, whether to copy, whether to paste, and which status
-  line to write; the module does not depend on Qt, and both side effects (clipboard write,
-  paste injection) are passed in with the call, so the window only renders what it returns.
-  The controller holds no reference to the window — binding a window method into it would
-  create a `window → controller → window` cycle and change when Qt destroys the window
-- Only one match runs at a time: a text B arriving mid-run **keeps only the newest**, and
-  the earlier result is dropped along with its side effects, so continuous editing never
-  builds a queue
-- Closing the window waits for the in-flight match, bounded by that match's own time
-  threshold; the shutdown sequence is `shutting_down` → `disconnect` → `pool.clear()` →
-  `waitForDone()`
+### 2.1 Precision is the primary objective
 
-The in-process view splits into two paths: **watch and trigger** (how a clipboard
-change becomes text B) and **search and output** (how text B becomes a result and its
-side effects).
+A false positive is more expensive than a miss: a wrong excerpt pasted into an email or a
+document costs time to detect and undo, while a miss only asks the user to copy again.
+Accordingly the algorithm is tuned to abstain. A run fails when any chunk misses, when the
+deadline expires, or when the final similarity stays below the threshold; partial hits are
+never stitched into a plausible-looking answer. Even boundary recovery carries a guard:
+if the recovered span scores more than one point worse on both `ratio` and `WRatio`, the
+original window is kept. The design accepts lower recall in exchange for a predictable
+failure mode — `No sufficiently similar match found` is always preferable to a confidently
+wrong result.
 
-### Watch and trigger
+### 2.2 Coarse-to-fine is cost management, not a heuristic flourish
 
-```mermaid
-flowchart TD
-    START(["Start Cotcher"]) --> PICK["Pick reference text file"]
-    PICK --> LOAD["text A = full file content"]
-    LOAD --> POLL[/"Poll clipboard every 500 ms"/]
-    POLL --> CHANGED{"Content changed?"}
-    CHANGED -- No --> POLL
-    CHANGED -- Yes --> SELF{"Change written by the app itself?"}
-    SELF -- Yes --> POLL
-    SELF -- No --> BLANK{"Content purely blank?"}
-    BLANK -- Yes --> POLL
-    BLANK -- No --> FEED["Fill Input Text and reset the 500 ms debounce"]
-    FEED --> FIRE{"Debounce elapsed or Match Now clicked"}
-    FIRE --> TEXTB(["text B = input pane content"])
-```
+Scoring every offset of A at every candidate length with the full blend would be quadratic
+in the product of those dimensions. The two-stage search instead separates **where to look**
+from **how precisely to score**: a cheap `WRatio` pass at `coarse_stride` steps keeps only
+the best starts in a bounded min-heap (at most 48, at least 10), and the expensive blend plus
+length enumeration runs only within `±refine_radius` of those starts. The cost is roughly
+`O(|A|/stride · C_wratio + K · R/step · |L| · C_blend)`, with `K`, `R` and `|L|` bounded
+independently of `|A|`. The exact-substring check before the scan is the same cascade taken
+to its limit: for the common verbatim case it returns the earliest occurrence in one `find`
+call, and it also fixes the earliest-occurrence tie-break that the positional sweep emulates.
 
-- Unchanged content, self-written content, and blank content all loop back to polling without triggering a match
-- Every fill restarts the 500 ms debounce; only its expiry or a manual Match Now click actually enters matching
+### 2.3 Search scales with the query, not with the document
 
-### Search and output
+Window bounds derive from `len(B)` rather than `len(A)`: the core spans 0.90–1.35 × len(B),
+centred at 1.125, and context extends by `max(4, 8% × len(B))` on each side. This encodes the
+assumption that B is a cropped or lightly edited excerpt of C, so the plausible length of C
+is a neighbourhood of B's length regardless of how large A is. Length candidates are
+enumerated exhaustively when the interval is narrow (≤ 14 characters) and sampled by
+`length_step` when it is wide; the same budget idea keeps refine work roughly constant as B
+grows. `Win%` scales the half-width of the interval, letting the user widen the hypothesis
+space for heavily paraphrased input at a predictable cost in time.
+
+### 2.4 Scoring is itself a cascade
+
+Refine starts with a single cheap `WRatio` and computes the full blend only when that value
+clears a floor of `max(best×100−10, threshold×100−20, 30)`. The floor is adaptive: it
+tightens as a better candidate is found and relaxes toward the user threshold early in the
+search, so pruning never depends on a fixed magic number. The blend combines `ratio` (global
+character-level overlap), `WRatio` (case- and partial-tolerant), and `partial_ratio` (best
+local alignment) at 0.50 / 0.35 / 0.15 — partial evidence is useful for locating a span but
+is deliberately down-weighted when deciding its quality. Merge uses 0.55 / 0.35 / 0.10
+because, once all chunks are present, the question is whether the whole concatenation
+matches B, not whether some sub-span does.
+
+### 2.5 Determinism and monotone cursor advance
+
+Coarse starts are refined in ascending position order, ties go to the earliest position, and
+the exact path uses `find`'s first occurrence. After a hit the cursor moves to the end of the
+recovered match, capped by the window core end and never rewound past the start of the
+current search. These rules make a match series monotone and reproducible: a later duplicate
+occurrence cannot win a tie and push the cursor to the end of A, which would starve the
+remaining chunks of search space. Reproducibility is also what makes the cross-language
+golden in `tests/fixtures/contract.toml` meaningful.
+
+### 2.6 Locate and present are separate decisions
+
+Fuzzy scoring optimises similarity over a context window; the user, however, wants a clean
+excerpt, not a window padded with surrounding noise. `partial_ratio_alignment` supplies an
+anchor, after which the algorithm drops noise and restores characters missing at both ends,
+snaps to word boundaries (including contractions), and consumes trailing punctuation.
+Crucially, the final similarity is recomputed on the text that will actually be shown and
+copied — not on the padded window — so an exact hit can clear a high threshold even when its
+surrounding context lowers the window score. This separation keeps the displayed result
+linguistically clean without letting presentation logic inflate the score.
+
+### 2.7 Chunking trades continuity for tractability
+
+A long B cannot be scored against a single window without losing locality, so it is split
+into fixed-size sequential chunks. Each later chunk resumes from the previous hit with a
+small backtrack (`max(4, chunk/8)`) to avoid skipping across sentence boundaries, and the
+remaining time budget is passed down chunk by chunk. The all-or-nothing rule is a consequence
+of the precision priority: concatenated partial hits can look coherent while actually
+spanning unrelated regions of A, so any missing chunk fails the run. When all chunks hit, the
+merge compares concatenation with the smallest contiguous span covering all hits, prefers the
+contiguous span when it is close in score and length, and only keeps the concatenated branch
+if that text really occurs in A. The 100-character default is an empirical balance: on a
+600-character B, 100-character chunks took 0.61 s versus 0.75 s at 200; on 8 000 characters,
+7.7 s at 100 versus 18.3 s at 500 — close to the 20 s default timeout.
+
+## 3. Algorithm pipeline
+
+The search is a pure data flow from (A, B, parameters) to a result. The deadline is shared
+by the whole run: it is checked inside the coarse sweep, the refine loops, and before each
+chunk, so no stage can overrun the budget on its own.
 
 ```mermaid
 flowchart TD
-    TEXTB(["text B = input pane content"]) --> CHUNK{"text B longer than Chunk?"}
+    A["text A: reference corpus"] --> PLAN["build window plan from len(B)"]
+    B(["text B: copied input"]) --> PLAN
+    PLAN --> CHUNK{"len(B) > Chunk?"}
     CHUNK -- No --> SINGLE["single-block search"]
-    CHUNK -- Yes --> MULTI["split into chunks, searched forward<br/>any missing chunk fails the whole run"]
-    SINGLE --> SCORE["two-stage search, then boundary recovery and scoring"]
-    MULTI --> SCORE
-    SCORE --> FOUND{"Timeout or no candidate found?"}
-    FOUND -- Yes --> FAIL["result pane shows No sufficiently similar match found<br/>status bar records No match found and the best similarity"]
-    FOUND -- No --> PASS{"Similarity >= threshold?"}
-    PASS -- No --> WEAK["same pane as the branch above<br/>status bar records Match successful and the similarity"]
-    PASS -- Yes --> SHOW["show text C<br/>shared English words in bold red"]
-    SHOW --> COPY["write text C to the clipboard"]
-    COPY --> AUTO{"Auto paste checked?"}
-    AUTO -- No --> DONE(["exit"])
-    AUTO -- Yes --> PASTE["inject Ctrl/Cmd+V into the active window"]
-    PASTE --> DONE
-    FAIL --> DONE
-    WEAK --> DONE
+    CHUNK -- Yes --> MULTI["split into sequential chunks<br/>any miss fails the run"]
+    SINGLE --> EXACT["exact substring fast path"]
+    MULTI --> EXACT
+    EXACT --> COARSE["coarse WRatio scan → bounded top-K starts"]
+    COARSE --> REFINE["refine starts: length candidates + weighted scoring"]
+    REFINE --> RECOVER["boundary recovery + rescoring on recovered span"]
+    RECOVER --> DECIDE{"similarity >= threshold?"}
+    DECIDE -- Yes --> HIT(["text C + similarity"])
+    DECIDE -- No --> MISS(["explicit miss"])
 ```
 
-- The chunk branch applies only when text B is longer than Chunk; the search itself is always two stages
-- Text C is shown and written back only when similarity passes; Auto paste is an independent switch after that
+- Chunking applies only when text B is longer than Chunk; the search itself is always two stages
+- The threshold comparison is an algorithmic decision; what happens to the result afterwards
+  (display, clipboard, paste) is an engineering concern documented in [development.md](development.md)
 
-## 3. Matching algorithm
+## 4. Matching algorithm
 
-### 3.1 Search parameters
+### 4.1 Search parameters
 
 The values below derive from the length of text B and the UI settings.
 
@@ -171,7 +161,7 @@ The values below derive from the length of text B and the UI settings.
 The window-length interval is centred at 1.125; Win% scales its half-width
 proportionally, floored at 0.55.
 
-### 3.2 Two-stage search
+### 4.2 Two-stage search
 
 0. Exact substring: before the fuzzy search, `std::u32string::find` scans text A for text B
    from the cursor and, on a hit, returns the earliest occurrence directly. This both
@@ -185,7 +175,7 @@ proportionally, floored at 0.55.
    <= 14, otherwise sampled by `length_step`).
 3. Return immediately when similarity reaches 1.0.
 
-### 3.3 Similarity scoring
+### 4.3 Similarity scoring
 
 Refining a single window first runs a fast `fuzz.WRatio` gate: below
 `max(best score × 100 − 10, threshold × 100 − 20, 30)` the WRatio value is returned as is
@@ -195,7 +185,7 @@ and the rest is skipped; otherwise the weighted blend is returned:
 ratio × 0.50 + WRatio × 0.35 + partial_ratio × 0.15
 ```
 
-### 3.4 Chunked matching
+### 4.4 Chunked matching
 
 When text B is longer than Chunk (100 characters by default) it is split into chunks
 searched in order:
@@ -221,7 +211,7 @@ text and starve the remaining chunks.
 Merging uses a different weight set: `ratio × 0.55 + WRatio × 0.35 + partial_ratio × 0.10`,
 weakening the partial-match bias further than the refine stage does.
 
-### 3.5 Boundary recovery
+### 4.5 Boundary recovery
 
 Using the alignment from `fuzz.partial_ratio_alignment` as an anchor, the window drops
 noise and takes back characters missing at both ends, then two finishing steps:
@@ -232,93 +222,21 @@ noise and takes back characters missing at both ends, then two finishing steps:
 If both ratio and WRatio end up more than 1 point below the original window, recovery is
 discarded and the original window kept.
 
-### 3.6 Position advance
+### 4.6 Position advance
 
 After a hit the cursor advances to the **end of the recovered match**; if the window core
 ends earlier, the core end is used, and it never rewinds past the start of this search.
 The next match continues from there by default, forming a sequentially advancing match
 series.
 
-## 4. Clipboard monitoring and self-copy suppression
+## 5. Known boundaries
 
-- Monitoring polls on the main thread with a QTimer, 500 ms by default (50 ms floor); a
-  content change fills the input pane and arms the 500 ms match debounce
-- Empty text never triggers a match
-- When the app writes the clipboard itself (auto-copying a result) it registers a
-  suppression entry: a window of `max(1.0, interval / 1000 + 0.2)` seconds, consumed once,
-  swallowing only the immediately following detection of the same content so a result is
-  not taken as the next text B
-- Stopping the monitor or closing the window clears the suppression state
-
-## 5. Auto paste
-
-After the result is written to the clipboard, an enabled Auto paste injects the paste
-shortcut into the active window:
-
-| Platform | Implementation |
-| --- | --- |
-| Windows | Win32 `keybd_event` injects Ctrl+V |
-| macOS | `osascript` makes System Events send Cmd+V |
-| Linux | unsupported; the status bar reports auto-paste failed/unsupported |
-
-Auto paste is suppressed whenever Cotcher itself is the active window — a match
-triggered by typing in the input pane or clicking Match Now would otherwise paste the
-result back into its own read-only pane. Only the clipboard-monitor path, which leaves
-focus in the external application, actually injects the shortcut; the other paths still
-copy the result and report "Auto-copied to clipboard".
-
-## 6. UI internals
-
-The window opens at 500 × 750 (minimum 380 × 550), docked to the right screen edge and
-vertically centred, with the Fusion style and `assets/icon.svg` as its icon.
-
-### 6.1 Reference file
-
-- The label shows the selected filename; `Reference Text: No file selected` when none is
-  chosen
-- The file dialog defaults to the last used directory, or the program directory when there
-  is no record; filters `*.txt` and `*.md`
-- The directory is stored in QSettings (organisation `Cotcher`, application `TextMatcher`,
-  key `last_directory`)
-- Decoding is tolerant of editor-produced files: `encoding::read_text_file` tries UTF-8 with BOM
-  stripping, then GB18030, then the locale encoding, with a UTF-16 BOM check up front and a
-  lossy UTF-8 final pass, so a reference file with a few bad bytes still opens
-
-### 6.2 Parameter row
-
-| Control | Range | Default | Effect |
-| --- | --- | --- | --- |
-| Similarity | 1 ~ 100 % | 80 % | Similarity threshold |
-| Timeout | 1 ~ 60 s | 20 s | Match time limit |
-| Chunk | 50 ~ 2000 chars (step 50) | 100 | Chunk size for text B |
-| Win% | 50 ~ 200 % (step 10) | 100 % | Candidate window width scale |
-| Always on top | checked state | checked | Keep the window on top |
-| Auto paste | checked state | unchecked | Paste automatically after a match |
-
-The Default column is the startup value taken from `config.toml`. The parameter row uses a
-flow layout and wraps as the window narrows.
-
-### 6.3 Input and result
-
-A vertically draggable split:
-
-- Top: the editable Input Text pane (live character count `Length: N` in its top-right)
-  and the Match Now button
-- Bottom: the read-only Match Result pane and the Copy Result button
-
-### 6.4 Status bar
-
-The left side is the status text, covering waiting for input, file load success or
-failure, match success (with the three auto-copy and auto-paste outcomes), no match, and
-copied to the clipboard; after a match it appends window diagnostics:
-
-```text
-Window length before expansion: X~Y, after expansion: A~B, chunks: N, coarse candidates: C, refined windows: R
-```
-
-`chunks: N` appears only when the run used more than one chunk.
-
-The right side is the monitor indicator:
-
-- `● Auto-monitoring clipboard` (green) — polling
-- `● Clipboard monitor stopped` (grey) — stopped
+The scoring functions are character-based and the tokenizer is English-oriented (ASCII word
+characters and contractions), so word snapping has little effect on scripts without
+space-delimited words, and similarity scores should be interpreted cautiously for CJK text.
+The window ratios, heap sizes and weights are empirically tuned against the fixtures rather
+than derived from a probabilistic model; they are stable because the golden tests pin them,
+not because they are theoretically optimal. Finally, sequential chunk matching assumes B maps
+to an ordered, mostly contiguous region of A; heavily reordered or interleaved source text
+produces a miss rather than a reconstructed match — a direct consequence of choosing
+precision over recall.

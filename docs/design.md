@@ -6,8 +6,6 @@ threading, clipboard and paste handling, UI, configuration and tests — live in
 [development.md](development.md). For installation and usage, start with the
 [README](../README.md).
 
-中文版本：[design.zh.md](design.zh.md)；开发文档中文版：[development.zh.md](development.zh.md).
-
 ## Contents
 
 - [1. Problem and scope](#1-problem-and-scope)
@@ -146,11 +144,11 @@ flowchart TB
     S3 --> O3["position × length grid<br/>for refinement"]
 ```
 
-| Order | Stage | Sorting algorithm / structure | Role at this step | Code |
-| --- | --- | --- | --- | --- |
-| ① | During coarse scan | **min-heap Top-K selection** (`push_heap` / `pop_heap`, sift up/down) | Keep only the top K of `len(A)/stride` window scores at `O(n log K)`, avoiding a full sort | `collect_coarse_starts` |
-| ② | Coarse output | **ascending position sort** (`std::sort`) | Order the K starts, fixing refine order, earliest-wins ties and the monotone cursor | `collect_coarse_starts` |
-| ③ | Before refine | **ordered-set dedup** (`std::set`, implicit ascending order) | Enumerate candidate lengths in ascending order without duplicates; skip already-refined starts | `build_length_candidates` / `refine_candidates` |
+| Order | Stage              | Sorting algorithm / structure                                         | Role at this step                                                                              | Code                                            |
+| ----- | ------------------ | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| ①     | During coarse scan | **min-heap Top-K selection** (`push_heap` / `pop_heap`, sift up/down) | Keep only the top K of `len(A)/stride` window scores at `O(n log K)`, avoiding a full sort     | `collect_coarse_starts`                         |
+| ②     | Coarse output      | **ascending position sort** (`std::sort`)                             | Order the K starts, fixing refine order, earliest-wins ties and the monotone cursor            | `collect_coarse_starts`                         |
+| ③     | Before refine      | **ordered-set dedup** (`std::set`, implicit ascending order)          | Enumerate candidate lengths in ascending order without duplicates; skip already-refined starts | `build_length_candidates` / `refine_candidates` |
 
 Moving ② before ① would require a full sort of all `|A|` scores; skipping ② would let a later
 duplicate break the monotone cursor and starve later chunks; omitting ③ would rescore the same
@@ -176,14 +174,14 @@ flowchart TD
 
 The values below derive from the length of text B and the UI settings.
 
-| Parameter | Code | Value |
-| --- | --- | --- |
-| Window length base ratio | `base_min_ratio` / `base_max_ratio` | 0.90 ~ 1.35 × len(B) |
-| Window width scale | `candidate_window_width_scale` | Win% / 100 (UI 0.5 ~ 2.0) |
-| Context extension | `extra_length` | max(4, 8% × len(B)), once on each side |
-| Coarse stride | `coarse_stride` | max(1, core_mid // 6) |
-| Refine radius | `refine_radius` | max(2, coarse_stride × 3) |
-| Length step | `length_step` | max(1, (core_max − core_min) // 8) |
+| Parameter                | Code                                | Value                                  |
+| ------------------------ | ----------------------------------- | -------------------------------------- |
+| Window length base ratio | `base_min_ratio` / `base_max_ratio` | 0.90 ~ 1.35 × len(B)                   |
+| Window width scale       | `candidate_window_width_scale`      | Win% / 100 (UI 0.5 ~ 2.0)              |
+| Context extension        | `extra_length`                      | max(4, 8% × len(B)), once on each side |
+| Coarse stride            | `coarse_stride`                     | max(1, core_mid // 6)                  |
+| Refine radius            | `refine_radius`                     | max(2, coarse_stride × 3)              |
+| Length step              | `length_step`                       | max(1, (core_max − core_min) // 8)     |
 
 The window-length interval is centred at 1.125; Win% scales its half-width
 proportionally, floored at 0.55.

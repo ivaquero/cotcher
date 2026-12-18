@@ -1,0 +1,29 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Debug Qt6 on Windows",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${fileDirname}/${fileBasenameNoExtension}.exe",
+            "args": [],
+            "cwd": "${fileDirname}",
+            "environment": [
+                {
+                    "name": "PATH",
+                    "value": "C:\\Scoop\\apps\\msys2-cn\\current\\ucrt64\\bin;${env:PATH}"
+                }
+            ],
+            "preLaunchTask": "Build Qt6 on Windows",
+            "miDebuggerPath": "C:\\Scoop\\apps\\msys2-cn\\current\\ucrt64\\bin\\gdb.exe"
+        },
+        {
+            "name": "Debug Qt6 on MacOS",
+            "type": "cppdbg",
+            "request": "launch",
+            "program": "${fileDirname}/${fileBasenameNoExtension}",
+            "args": [],
+            "cwd": "${fileDirname}"
+        }
+    ]
+}

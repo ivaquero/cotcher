@@ -14,10 +14,11 @@ installation and usage, start with the [README](../README.md).
   - [3.2 Redundancy check](#32-redundancy-check)
   - [3.3 Artifacts](#33-artifacts)
   - [3.4 Qt runtime deployment](#34-qt-runtime-deployment)
-  - [3.5 Icons](#35-icons)
-  - [3.6 Author signature](#36-author-signature)
-  - [3.7 Windows code signing](#37-windows-code-signing)
-  - [3.8 Continuous integration](#38-continuous-integration)
+  - [3.5 ICU data trimming (Windows)](#35-icu-data-trimming-windows)
+  - [3.6 Icons](#36-icons)
+  - [3.7 Author signature](#37-author-signature)
+  - [3.8 Windows code signing](#38-windows-code-signing)
+  - [3.9 Continuous integration](#39-continuous-integration)
 - [4. Tests](#4-tests)
 
 ## 1. Configuration reference
@@ -133,8 +134,9 @@ testable packaging logic). The `package` target runs CPack, whose install rules:
    (on macOS these go inside `cotcher.app/Contents/Resources` so dragging the app to
    Applications carries its config; elsewhere they sit beside the executable)
 2. Run `windeployqt`/`macdeployqt` to bundle the Qt runtime beside the executable
-3. Apply the author signature (macOS plist) and optional Windows code signing
-4. Run `cotcher_pack clean-dist` (redundancy check) and `cotcher_pack analyze` (size report)
+3. Trim the ICU data DLL (Windows only, see [3.5](#35-icu-data-trimming-windows))
+4. Apply the author signature (macOS plist) and optional Windows code signing
+5. Run `cotcher_pack clean-dist` (redundancy check) and `cotcher_pack analyze` (size report)
 
 Any failing install step exits non-zero. The packaging logic itself lives in
 `src/packaging.cpp` behind injectable hooks and is covered by `tests/test_packaging.cpp`;
@@ -165,9 +167,40 @@ its packaging; produce the dmg on a macOS host with `--target package` when need
 `windeployqt` (Windows) and `macdeployqt` (macOS) copy the Qt DLLs/dylibs, platform plugins
 (`platforms/qwindows.dll`), and image-format plugins into the install tree. CMake locates
 them with `find_program` and runs them in an `install(CODE ...)` step; a non-zero exit fails
-the install. The MSYS2 UCRT64 build additionally pulls in the MinGW runtime DLLs.
+the install. `windeployqt` does **not** deploy the MinGW compiler runtime the executable
+itself links (`libstdc++-6.dll`, `libgcc_s_seh-1.dll`, `libwinpthread-1.dll`), so a separate
+`install(FILES ...)` rule copies those three from the compiler's bin directory
+(`CMAKE_CXX_COMPILER`'s parent) into the install root. Without them the packaged exe fails
+to start on a machine without MSYS2.
 
-### 3.5 Icons
+### 3.5 ICU data trimming (Windows)
+
+`windeployqt` copies the full ICU data DLL (`libicudt<ver>.dll`, ~32 MB at ICU 79), most of
+which Cotcher never loads: other locales, `.cnv` charset converters, transliteration and
+stringprep tables. The `package` flow rebuilds a smaller DLL in place, cutting it to
+~7.7 MB and the Windows zip from ~33 MB to ~25 MB. The version tracks the toolchain's ICU
+(the trim logic derives all names from the DLL filename, so it is version-agnostic).
+
+`cotcher_pack trim-icu <dll>` (logic in `src/packaging.cpp`, `trim_icu_data`) does the work:
+
+1. Carve the ICU `.dat` package out of the DLL's PE image — the section whose raw bytes
+   carry the package magic (`0x27da` at +2, `CmnD` at +12). The package fills the whole
+   section, so it is extracted on section boundaries, not to EOF.
+2. List the package items with `icupkg -l` and keep a whitelist (`icu_item_kept`): break
+   iterators including the CJK dictionaries (`brkitr/*`), algorithmic Unicode data
+   (`.icu`/`.nrm`/`.cfu`), global tables, and `root`/`en`/`zh` locales. Everything else is
+   removed with `icupkg -r --ignore-deps` (the dependency flag lets locale fallback chains
+   resolve to `root` instead of failing on a dropped sibling).
+3. Regenerate the DLL with `genccode` + `gcc -shared`, preserving the `icudt<ver>_dat`
+   export, and overwrite the deployed DLL.
+
+The carved `.dat` must be named `icudt<ver>l.dat` (e.g. `icudt79l.dat`) so `icupkg` infers
+the matching internal package prefix. The step needs `icupkg`, `genccode` and `gcc` on PATH
+(all present in the MSYS2 UCRT64 toolchain); a missing tool or DLL fails the install. It is
+Windows-only and a no-op success elsewhere. Case/property mappings live in `libicuuc` code,
+not the data DLL, so trimming locales and converters leaves Unicode behaviour intact.
+
+### 3.6 Icons
 
 | Platform | Source | Handling |
 | --- | --- | --- |
@@ -177,14 +210,14 @@ the install. The MSYS2 UCRT64 build additionally pulls in the MinGW runtime DLLs
 macOS icon regeneration relies on the system tools `rsvg-convert` and `iconutil`; when
 either is missing the existing `.icns` is reused or the default icon is kept.
 
-### 3.6 Author signature
+### 3.7 Author signature
 
 On macOS, `CotcherAuthorSignature` and `NSHumanReadableCopyright` are written into
 `cotcher.app/Contents/Info.plist` with `PlistBuddy`, taking their values from
 `COTCHER_AUTHOR_SIGNATURE` in `CMakeLists.txt`. A failure here only warns and does not stop
 the build.
 
-### 3.7 Windows code signing
+### 3.8 Windows code signing
 
 Off by default, explicitly enabled. It signs `cotcher.exe` with a SHA256 file digest
 and a timestamp.
@@ -209,7 +242,7 @@ $env:WINDOWS_SIGN_CERT_PASSWORD = "your-password"
 cmake --build --preset windows-ucrt64 --target package
 ```
 
-### 3.8 Continuous integration
+### 3.9 Continuous integration
 
 | Workflow | Trigger | Contents |
 | --- | --- | --- |
@@ -218,14 +251,17 @@ cmake --build --preset windows-ucrt64 --target package
 | `retry.yml` | `workflow_run` completion of CI/Release | If the first attempt failed, re-runs its failed jobs once (`run_attempt == 1` guard prevents loops) |
 
 The Windows job installs `gcc`, `cmake`, `ninja`, `qt6-base`, `tomlplusplus`, and `catch`
-through `msys2/setup-msys2`; the macOS job installs `cmake`, `ninja`, `qt`, and
-`tomlplusplus` through Homebrew. `rapidfuzz-cpp` is fetched by CMake on both.
+through `msys2/setup-msys2`; the release job additionally lists `icu` explicitly because
+the ICU trim step needs `icupkg`/`genccode` (also a transitive `qt6-base` dependency). The
+macOS job installs `cmake`, `ninja`, `qt`, and `tomlplusplus` through Homebrew.
+`rapidfuzz-cpp` is fetched by CMake on both.
 
 `release.yml` builds the `package` target on each platform: CPack runs `windeployqt`/
-`macdeployqt`, the author signature, optional signing, and the dist checks, then archives
-the bundle. The macOS job adds `/opt/homebrew/opt/qt/bin` to `PATH` so `find_program`
-locates `macdeployqt`. Assets land in `build/ci/dist/` (Windows) and `build/macos/dist/`
-(macOS) and are attached to the release with `softprops/action-gh-release`.
+`macdeployqt`, the Windows ICU data trim, the author signature, optional signing, and the
+dist checks, then archives the bundle. The macOS job adds `/opt/homebrew/opt/qt/bin` to
+`PATH` so `find_program` locates `macdeployqt`. Assets land in `build/ci/dist/` (Windows)
+and `build/macos/dist/` (macOS) and are attached to the release with
+`softprops/action-gh-release`.
 
 macOS arm64 hosted runners intermittently fail to acquire a runner and time out in the
 queue. Because the job never starts, step-level retry cannot help; `retry.yml` instead
@@ -240,7 +276,7 @@ Every layer has regression tests under `tests/`, using Catch2 3:
 ctest --preset windows-ucrt64
 ```
 
-141 cases, all passing. The Qt-free core suites link only `cotcher_core`:
+148 cases, all passing. The Qt-free core suites link only `cotcher_core`:
 
 | Suite | Cases | Covers |
 | --- | --- | --- |
@@ -251,7 +287,7 @@ ctest --preset windows-ucrt64
 | `test_encoding.cpp` | 6 | reference-file decoding ladder: UTF-8 BOM, GB18030, UTF-16, lossy fallback |
 | `test_smoke.cpp` | 3 | text utilities and highlight token extraction |
 | `test_contract.cpp` | 1 | cross-language golden: 38 matcher cases regenerated by the C++ fixture generator |
-| `test_packaging.cpp` | 21 | dist helpers (size accounting, redundancy cleanup), env flags, icon lookup, signing gates |
+| `test_packaging.cpp` | 28 | dist helpers (size accounting, redundancy cleanup), env flags, icon lookup, signing gates, ICU whitelist and PE carve |
 
 `test_clipboard.cpp` (5 cases) is the exception: the clipboard suppression state machine
 needs Qt (`QObject`/`QTimer`) but no `QApplication`, so it builds as a separate
@@ -286,9 +322,11 @@ dependency, so they run on a host without Qt installed.
   side effects as callables, so tests swap in recorders; a further assertion pins that the
   controller carries no instance state
 - `test_packaging.cpp` covers the dist helpers (size accounting and redundancy cleanup),
-  env-flag parsing, icon lookup, and signing gates. The helpers accept injectable hooks
-  (platform, environment, tool discovery, removal, child-process execution) so tests pin
-  only what they need and point cleanup at a temporary directory
+  env-flag parsing, icon lookup, signing gates, and the ICU trim logic (whitelist
+  keep/drop decisions, the remove-list complement, and a synthetic-PE carve parser). The
+  helpers accept injectable hooks (platform, environment, tool discovery, removal,
+  child-process execution) so tests pin only what they need and point cleanup at a
+  temporary directory
 - `test_contract.cpp` replays a 38-case golden (`tests/fixtures/contract.toml`) regenerated
   by `src/gen_contract_fixtures.cpp` from the C++ `TextMatcher`, locking the algorithm's
   numeric output against the original Python implementation

@@ -10,7 +10,7 @@
 int main(int argc, char* argv[]) {
     if (argc < 2) {
         std::fprintf(stderr,
-                     "usage: cotcher_pack <clean-build|clean-dist|analyze|sign|icon-windows|icon-macos> ...\n");
+                     "usage: cotcher_pack <clean-build|clean-dist|analyze|sign|trim-icu|icon-windows|icon-macos> ...\n");
         return 2;
     }
     const std::string command = argv[1];
@@ -28,6 +28,11 @@ int main(int argc, char* argv[]) {
     }
     if (command == "sign" && argc >= 3) {
         const auto result = packaging::sign_windows_executable(argv[2]);
+        std::printf("%s", result.output.c_str());
+        return result.ok ? 0 : 1;
+    }
+    if (command == "trim-icu" && argc >= 3) {
+        const auto result = packaging::trim_icu_data(argv[2]);
         std::printf("%s", result.output.c_str());
         return result.ok ? 0 : 1;
     }

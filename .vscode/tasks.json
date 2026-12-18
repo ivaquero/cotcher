@@ -1,0 +1,43 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "type": "cppbuild",
+            "label": "Build Qt6 on Windows",
+            "command": "C:\\Scoop\\apps\\msys2-cn\\current\\ucrt64\\bin\\g++.exe",
+            "args": [
+                "-fdiagnostics-color=always",
+                "-g",
+                "${file}",
+                "-o",
+                "${fileDirname}/${fileBasenameNoExtension}.exe",
+                "-I",
+                "C:\\Scoop\\apps\\msys2-cn\\current\\ucrt64\\include",
+                "-I",
+                "C:\\Scoop\\apps\\msys2-cn\\current\\ucrt64\\include\\qt6",
+            ],
+            "options": {
+                "cwd": "C:\\Scoop\\apps\\msys2-cn\\current\\ucrt64\\bin"
+            },
+            "problemMatcher": [],
+            "group": {
+                "kind": "build",
+                "isDefault": true
+            }
+        },
+        {
+            "label": "Run Qt6 on Windows",
+            "type": "shell",
+            "command": "${fileDirname}/${fileBasenameNoExtension}.exe",
+            "options": {
+                "cwd": "${fileDirname}",
+                "env": {
+                    "PATH": "C:\\Scoop\\apps\\msys2-cn\\current\\ucrt64\\bin;${env:PATH}"
+                }
+            },
+            "dependsOn": "Build Qt6 on Windows",
+            "dependsOrder": "sequence",
+            "problemMatcher": []
+        }
+    ]
+}

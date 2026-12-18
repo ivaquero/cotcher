@@ -2,7 +2,6 @@
 Thumbs.db
 
 .workbuddy/
-.venv/
 *.log
 *.so
 *.swo
@@ -16,6 +15,4 @@ Thumbs.db
 
 build/
 dist/
-env/
 logs/
-venv/

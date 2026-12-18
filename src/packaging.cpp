@@ -4,6 +4,9 @@
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <set>
 #include <sstream>
 
 #ifdef _WIN32
@@ -98,13 +101,19 @@ std::string quote_arg(const std::string& arg) {
     return out;
 }
 
+// cmd.exe mis-parses a command line whose first token is quoted, so only quote
+// arguments that actually need it (whitespace or shell metacharacters).
+bool needs_quotes(const std::string& arg) {
+    return arg.empty() || arg.find_first_of(" \t\"&|<>^") != std::string::npos;
+}
+
 CommandResult real_run(const std::vector<std::string>& cmd) {
     std::string shell_cmd;
     for (const auto& arg : cmd) {
         if (!shell_cmd.empty()) {
             shell_cmd += ' ';
         }
-        shell_cmd += quote_arg(arg);
+        shell_cmd += needs_quotes(arg) ? quote_arg(arg) : arg;
     }
     shell_cmd += " 2>&1";
 #ifdef _WIN32
@@ -451,6 +460,239 @@ SignResult sign_windows_executable(const fs::path& exe_path, const Hooks& hooks)
         return {false, out + "Windows signing failed:\n" + result.output};
     }
     return {true, out + "Windows executable signed successfully.\n"};
+}
+
+namespace {
+
+std::uint16_t rd16(const std::vector<std::uint8_t>& b, std::size_t off) {
+    return static_cast<std::uint16_t>(b[off]) | (static_cast<std::uint16_t>(b[off + 1]) << 8);
+}
+
+std::uint32_t rd32(const std::vector<std::uint8_t>& b, std::size_t off) {
+    return static_cast<std::uint32_t>(b[off]) | (static_cast<std::uint32_t>(b[off + 1]) << 8) |
+           (static_cast<std::uint32_t>(b[off + 2]) << 16) |
+           (static_cast<std::uint32_t>(b[off + 3]) << 24);
+}
+
+bool icu_magic_at(const std::vector<std::uint8_t>& b, std::size_t i) {
+    return b[i + 2] == 0xda && b[i + 3] == 0x27 && b[i + 12] == 'C' && b[i + 13] == 'm' &&
+           b[i + 14] == 'n' && b[i + 15] == 'D';
+}
+
+const std::set<std::string>& icu_global_tables() {
+    static const std::set<std::string> tables = {
+        "currencyNumericCodes", "dayPeriods",      "genderList",    "grammaticalFeatures",
+        "icustd",               "icuver",          "keyTypeData",   "langInfo",
+        "metaZones",            "metadata",        "numberingSystems", "pluralRanges",
+        "plurals",              "pool",            "res_index",     "supplementalData",
+        "timezoneTypes",        "units",           "windowsZones",  "zoneinfo64"};
+    return tables;
+}
+
+std::string item_stem(const std::string& item) {
+    const auto slash = item.rfind('/');
+    const std::string base = slash == std::string::npos ? item : item.substr(slash + 1);
+    return ends_with(base, ".res") ? base.substr(0, base.size() - 4) : base;
+}
+
+}  // namespace
+
+std::vector<std::uint8_t> carve_icu_package(const std::vector<std::uint8_t>& image) {
+    const std::size_t n = image.size();
+    if (n < 0x40) {
+        return {};
+    }
+    const std::size_t nt = rd32(image, 0x3c);
+    if (nt + 24 > n || image[nt] != 'P' || image[nt + 1] != 'E' || image[nt + 2] != 0 ||
+        image[nt + 3] != 0) {
+        return {};
+    }
+    const std::uint16_t num_sections = rd16(image, nt + 6);
+    const std::uint16_t opt_size = rd16(image, nt + 20);
+    const std::size_t sec = nt + 24 + opt_size;
+    if (sec + static_cast<std::size_t>(num_sections) * 40 > n) {
+        return {};
+    }
+    for (std::uint16_t s = 0; s < num_sections; ++s) {
+        const std::size_t h = sec + static_cast<std::size_t>(s) * 40;
+        const std::uint32_t raw_size = rd32(image, h + 16);
+        const std::uint32_t raw_ptr = rd32(image, h + 20);
+        const std::size_t begin = raw_ptr;
+        const std::size_t end = static_cast<std::size_t>(raw_ptr) + raw_size;
+        if (end > n || raw_size < 16) {
+            continue;
+        }
+        for (std::size_t i = begin; i + 16 <= end; ++i) {
+            if (icu_magic_at(image, i)) {
+                return std::vector<std::uint8_t>(image.begin() + begin, image.begin() + end);
+            }
+        }
+    }
+    return {};
+}
+
+bool icu_item_kept(const std::string& item) {
+    if (item.rfind("brkitr/", 0) == 0) {
+        return true;
+    }
+    if (ends_with(item, ".icu") || ends_with(item, ".nrm") || ends_with(item, ".cfu")) {
+        return true;
+    }
+    if (ends_with(item, ".cnv") || ends_with(item, ".spp")) {
+        return false;
+    }
+    if (item.rfind("translit/", 0) == 0) {
+        return false;
+    }
+    if (!ends_with(item, ".res")) {
+        return false;
+    }
+    const std::string stem = item_stem(item);
+    if (stem == "res_index" || stem == "pool") {
+        return true;
+    }
+    if (item.find('/') == std::string::npos && icu_global_tables().count(stem)) {
+        return true;
+    }
+    if (stem == "root") {
+        return true;
+    }
+    const std::string lang = stem.substr(0, stem.find('_'));
+    return lang == "en" || lang == "zh";
+}
+
+std::vector<std::string> icu_items_to_remove(const std::vector<std::string>& items) {
+    std::vector<std::string> remove;
+    for (const auto& item : items) {
+        if (!icu_item_kept(item)) {
+            remove.push_back(item);
+        }
+    }
+    return remove;
+}
+
+IcuTrimResult trim_icu_data(const fs::path& dll_path, const Hooks& hooks) {
+    if (hooks.platform != Platform::Windows) {
+        return {true, ""};
+    }
+    std::error_code ec;
+    if (!fs::is_regular_file(dll_path, ec)) {
+        return {false, "Error: ICU data DLL not found: " + dll_path.string() + "\n"};
+    }
+    for (const char* tool : {"icupkg", "genccode", "gcc"}) {
+        if (!hooks.which(tool)) {
+            return {false, std::string("Error: ICU trim requires ") + tool + " on PATH.\n"};
+        }
+    }
+
+    std::ifstream in(dll_path, std::ios::binary);
+    const std::vector<std::uint8_t> image((std::istreambuf_iterator<char>(in)),
+                                          std::istreambuf_iterator<char>());
+    const auto package = carve_icu_package(image);
+    if (package.empty()) {
+        return {false, "Error: no ICU data package found in " + dll_path.string() + "\n"};
+    }
+
+    std::string name = dll_path.filename().string();
+    if (name.rfind("lib", 0) == 0) {
+        name = name.substr(3);
+    }
+    if (ends_with(name, ".dll")) {
+        name = name.substr(0, name.size() - 4);
+    }
+
+    const fs::path work = dll_path.parent_path() / ".icu-trim";
+    fs::remove_all(work, ec);
+    fs::create_directories(work, ec);
+    const auto cleanup = [&] { fs::remove_all(work, ec); };
+
+    // icupkg infers the package prefix from the input filename; the internal
+    // items are prefixed "<name>l/" (little-endian/ASCII), so name it to match.
+    const fs::path dat = work / (name + "l.dat");
+    {
+        std::ofstream o(dat, std::ios::binary);
+        o.write(reinterpret_cast<const char*>(package.data()),
+                static_cast<std::streamsize>(package.size()));
+    }
+
+    const auto listed = hooks.run({"icupkg", "-l", dat.string()});
+    if (!listed.ok) {
+        cleanup();
+        return {false, "Error: icupkg -l failed:\n" + listed.output};
+    }
+    std::vector<std::string> items;
+    std::stringstream ss(listed.output);
+    std::string line;
+    while (std::getline(ss, line)) {
+        line = trim(line);
+        if (!line.empty() && line.find(' ') == std::string::npos &&
+            line.find('.') != std::string::npos) {
+            items.push_back(line);
+        }
+    }
+    const auto remove = icu_items_to_remove(items);
+    if (remove.empty()) {
+        cleanup();
+        return {true, "ICU data already minimal; nothing to trim.\n"};
+    }
+    const fs::path remove_txt = work / "remove.txt";
+    {
+        std::ofstream o(remove_txt);
+        for (const auto& it : remove) {
+            o << it << "\n";
+        }
+    }
+
+    const fs::path trimmed = work / "trimmed.dat";
+    const auto trimmed_res = hooks.run({"icupkg", "-r", remove_txt.string(), "--ignore-deps", "-tl",
+                                        dat.string(), trimmed.string()});
+    if (!trimmed_res.ok || !fs::exists(trimmed, ec)) {
+        cleanup();
+        return {false, "Error: icupkg trim failed:\n" + trimmed_res.output};
+    }
+
+    const auto gen = hooks.run({"genccode", "-d", work.string(), "-n", name, "-e", name,
+                                trimmed.string()});
+    if (!gen.ok) {
+        cleanup();
+        return {false, "Error: genccode failed:\n" + gen.output};
+    }
+    fs::path cfile;
+    for (const auto& entry : fs::directory_iterator(work, ec)) {
+        if (ends_with(entry.path().filename().string(), "_dat.c")) {
+            cfile = entry.path();
+        }
+    }
+    if (cfile.empty()) {
+        cleanup();
+        return {false, "Error: genccode produced no C array.\n"};
+    }
+
+    const fs::path def = work / (name + ".def");
+    {
+        std::ofstream o(def);
+        o << "EXPORTS\n    " << name << "_dat\n";
+    }
+    const fs::path out_dll = work / ("lib" + name + ".dll");
+    const fs::path implib = work / ("lib" + name + ".dll.a");
+    const auto cc = hooks.run({"gcc", "-shared", "-O0", cfile.string(), def.string(), "-o",
+                               out_dll.string(), "-Wl,--out-implib," + implib.string()});
+    if (!cc.ok || !fs::exists(out_dll, ec)) {
+        cleanup();
+        return {false, "Error: gcc link failed:\n" + cc.output};
+    }
+
+    const auto old_size = fs::file_size(dll_path, ec);
+    fs::copy_file(out_dll, dll_path, fs::copy_options::overwrite_existing, ec);
+    if (ec) {
+        cleanup();
+        return {false, "Error: could not replace " + dll_path.string() + ": " + ec.message() + "\n"};
+    }
+    const auto new_size = fs::file_size(dll_path, ec);
+    cleanup();
+    return {true, "Trimmed ICU data " + dll_path.filename().string() + ": " + mb(old_size) +
+                      " -> " + mb(new_size) + " MB (" + std::to_string(remove.size()) +
+                      " items removed)\n"};
 }
 
 }  // namespace packaging

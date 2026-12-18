@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -65,5 +66,26 @@ struct SignResult {
     std::string output;
 };
 SignResult sign_windows_executable(const fs::path& exe_path, const Hooks& hooks = default_hooks());
+
+// --- ICU data trimming (Windows) ---
+// Carve the ICU .dat package out of a data DLL's PE image: returns the raw
+// bytes of the section holding the package (magic 0x27da + "CmnD"), or empty
+// if the image is not a PE DLL carrying an ICU package.
+std::vector<std::uint8_t> carve_icu_package(const std::vector<std::uint8_t>& image);
+
+// Whitelist of ICU data items Cotcher needs: break iterators (incl. CJK
+// dictionaries), algorithmic Unicode data, global tables, and root/en/zh
+// locales. Everything else (other locales, .cnv converters, translit,
+// stringprep) is dropped.
+bool icu_item_kept(const std::string& item);
+std::vector<std::string> icu_items_to_remove(const std::vector<std::string>& items);
+
+struct IcuTrimResult {
+    bool ok = false;
+    std::string output;
+};
+// Rebuild a smaller libicudt*.dll beside the deployed executable using
+// icupkg/genccode/gcc. Windows-only; a no-op success elsewhere.
+IcuTrimResult trim_icu_data(const fs::path& dll_path, const Hooks& hooks = default_hooks());
 
 }  // namespace packaging

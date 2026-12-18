@@ -52,7 +52,7 @@ cotcher/
 │   ├── encoding.{hpp,cpp}         # Reference-file decoding ladder (UTF-8/GB18030/UTF-16/lossy)
 │   ├── text.{hpp,cpp}             # Text utilities and highlight token extraction
 │   ├── logging.{hpp,cpp}          # Sink-based logger, no Qt
-│   ├── packaging.{hpp,cpp}        # Dist cleanup/size analysis, icon lookup, signing (injectable hooks)
+│   ├── packaging.{hpp,cpp}        # Dist cleanup/size analysis, icon lookup, signing, ICU trim (injectable hooks)
 │   ├── pack_main.cpp              # cotcher_pack CLI wrapping the packaging library
 │   └── gen_contract_fixtures.cpp  # Regenerates tests/fixtures/contract.toml from the C++ matcher
 ├── config.toml                    # External source of startup defaults, shipped with the package

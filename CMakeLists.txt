@@ -100,6 +100,25 @@ if(WIN32)
       endif()
     ")
   endif()
+  # windeployqt bundles Qt's dependencies but not the MinGW compiler runtime
+  # the executable itself links; copy it from the toolchain bin directory.
+  get_filename_component(COTCHER_COMPILER_BIN "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  foreach(runtime_dll libstdc++-6.dll libgcc_s_seh-1.dll libwinpthread-1.dll)
+    if(EXISTS "${COTCHER_COMPILER_BIN}/${runtime_dll}")
+      install(FILES "${COTCHER_COMPILER_BIN}/${runtime_dll}" DESTINATION .)
+    endif()
+  endforeach()
+  install(CODE "
+    file(GLOB ICU_DATA_DLLS \"\${CMAKE_INSTALL_PREFIX}/libicudt*.dll\")
+    foreach(icu_dll \${ICU_DATA_DLLS})
+      execute_process(
+        COMMAND \"$<TARGET_FILE:cotcher_pack>\" trim-icu \"\${icu_dll}\"
+        RESULT_VARIABLE trim_result)
+      if(NOT trim_result EQUAL 0)
+        message(FATAL_ERROR \"ICU data trim failed\")
+      endif()
+    endforeach()
+  ")
   install(CODE "
     execute_process(
       COMMAND \"$<TARGET_FILE:cotcher_pack>\" sign \"\${CMAKE_INSTALL_PREFIX}/cotcher.exe\"

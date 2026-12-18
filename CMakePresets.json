@@ -8,6 +8,7 @@
       "binaryDir": "${sourceDir}/build/windows",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_C_COMPILER": "C:/Scoop/apps/msys2-cn/current/ucrt64/bin/gcc.exe",
         "CMAKE_CXX_COMPILER": "C:/Scoop/apps/msys2-cn/current/ucrt64/bin/g++.exe",
         "CMAKE_PREFIX_PATH": "C:/Scoop/apps/msys2-cn/current/ucrt64"
@@ -23,6 +24,7 @@
       "binaryDir": "${sourceDir}/build/macos",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_PREFIX_PATH": "/opt/homebrew",
         "CMAKE_OSX_ARCHITECTURES": "arm64"
       }

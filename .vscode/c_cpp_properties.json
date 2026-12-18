@@ -1,0 +1,44 @@
+{
+    "configurations": [
+        {
+            "name": "win-ucrt64",
+            "compileCommands": "${workspaceFolder}/build/windows/compile_commands.json",
+            "includePath": [
+                "${workspaceFolder}/src",
+                "${workspaceFolder}/build/windows/cotcher_core_autogen/include",
+                "${workspaceFolder}/build/windows/_deps/rapidfuzz-cpp-src",
+                "${env:SCOOP}/apps/msys2-cn/current/ucrt64/include",
+                "${env:SCOOP}/apps/msys2-cn/current/ucrt64/include/qt6",
+                "${env:SCOOP}/apps/msys2-cn/current/ucrt64/include/qt6/QtCore",
+                "${env:SCOOP}/apps/msys2-cn/current/ucrt64/include/qt6/QtGui",
+                "${env:SCOOP}/apps/msys2-cn/current/ucrt64/include/qt6/QtWidgets"
+            ],
+            "defines": [
+                "UNICODE",
+                "_UNICODE"
+            ],
+            "compilerPath": "${env:SCOOP}/apps/msys2-cn/current/ucrt64/bin/g++.exe",
+            "cStandard": "c17",
+            "cppStandard": "c++20",
+            "intelliSenseMode": "windows-gcc-x64"
+        },
+        {
+            "name": "macos-arm64",
+            "compileCommands": "${workspaceFolder}/build/macos/compile_commands.json",
+            "includePath": [
+                "${workspaceFolder}/src",
+                "/opt/homebrew/include",
+                "/opt/homebrew/opt/qt/include",
+                "/opt/homebrew/opt/qt/include/QtCore",
+                "/opt/homebrew/opt/qt/include/QtGui",
+                "/opt/homebrew/opt/qt/include/QtWidgets"
+            ],
+            "defines": [],
+            "compilerPath": "/usr/bin/clang++",
+            "cStandard": "c17",
+            "cppStandard": "c++20",
+            "intelliSenseMode": "macos-clang-arm64"
+        }
+    ],
+    "version": 4
+}

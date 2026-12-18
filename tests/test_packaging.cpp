@@ -253,3 +253,108 @@ TEST_CASE("signing fails without a certificate", "[packaging]") {
     REQUIRE_FALSE(result.ok);
     REQUIRE(contains(result.output, "no certificate provided"));
 }
+
+TEST_CASE("icu whitelist keeps break data, unicode tables and root/en/zh", "[packaging][icu]") {
+    for (const char* kept : {"brkitr/cjdict.dict", "brkitr/word.brk", "brkitr/zh.res",
+                             "coll/ucadata.icu", "unames.icu", "nfkc.nrm", "confusables.cfu",
+                             "root.res", "en.res", "en_US.res", "zh.res", "zh_Hant_TW.res",
+                             "curr/zh_Hans.res", "zone/en.res", "coll/root.res",
+                             "supplementalData.res", "zoneinfo64.res", "plurals.res",
+                             "curr/res_index.res", "lang/pool.res"}) {
+        INFO(kept);
+        REQUIRE(packaging::icu_item_kept(kept));
+    }
+    for (const char* dropped : {"fr.res", "ja_JP.res", "curr/de.res", "zone/ar_EG.res",
+                                "coll/ko.res", "gb18030-2022.cnv", "windows-936-2000.cnv",
+                                "translit/en.res", "rfc3491.spp", "yue.res", "rbnf/fr.res"}) {
+        INFO(dropped);
+        REQUIRE_FALSE(packaging::icu_item_kept(dropped));
+    }
+}
+
+TEST_CASE("icu remove list is the complement of the whitelist", "[packaging][icu]") {
+    const std::vector<std::string> items = {"root.res", "fr.res", "brkitr/word.brk",
+                                            "zh.res", "ja.res", "unames.icu"};
+    const auto remove = packaging::icu_items_to_remove(items);
+    REQUIRE(remove == std::vector<std::string>{"fr.res", "ja.res"});
+}
+
+namespace {
+
+// Minimal PE32+ image with one section whose raw data carries the ICU package
+// magic (0x27da at +2, "CmnD" at +12). Exercises the carve parser without a
+// real 30 MB data DLL.
+std::vector<std::uint8_t> make_pe(const std::vector<std::uint8_t>& raw) {
+    const std::size_t raw_ptr = 0x200;
+    std::vector<std::uint8_t> img(raw_ptr + raw.size(), 0);
+    const auto put16 = [&](std::size_t off, std::uint16_t v) {
+        img[off] = static_cast<std::uint8_t>(v & 0xff);
+        img[off + 1] = static_cast<std::uint8_t>(v >> 8);
+    };
+    const auto put32 = [&](std::size_t off, std::uint32_t v) {
+        for (int i = 0; i < 4; ++i) {
+            img[off + i] = static_cast<std::uint8_t>((v >> (8 * i)) & 0xff);
+        }
+    };
+    put32(0x3c, 0x80);              // e_lfanew
+    img[0x80] = 'P'; img[0x81] = 'E'; img[0x82] = 0; img[0x83] = 0;
+    put16(0x84, 0x8664);            // Machine AMD64
+    put16(0x86, 1);                 // NumberOfSections
+    put16(0x94, 0);                 // SizeOfOptionalHeader (sections follow at 0x98)
+    const std::size_t sec = 0x98;
+    std::copy_n(".rodata", 8, img.begin() + sec);
+    put32(sec + 16, static_cast<std::uint32_t>(raw.size()));  // SizeOfRawData
+    put32(sec + 20, static_cast<std::uint32_t>(raw_ptr));     // PointerToRawData
+    std::copy(raw.begin(), raw.end(), img.begin() + raw_ptr);
+    return img;
+}
+
+std::vector<std::uint8_t> icu_raw() {
+    std::vector<std::uint8_t> raw(64, 0);
+    raw[2] = 0xda; raw[3] = 0x27;
+    raw[12] = 'C'; raw[13] = 'm'; raw[14] = 'n'; raw[15] = 'D';
+    return raw;
+}
+
+}  // namespace
+
+TEST_CASE("carve returns the section holding the ICU package", "[packaging][icu]") {
+    const auto raw = icu_raw();
+    const auto carved = packaging::carve_icu_package(make_pe(raw));
+    REQUIRE(carved == raw);
+}
+
+TEST_CASE("carve rejects images without an ICU package", "[packaging][icu]") {
+    REQUIRE(packaging::carve_icu_package({}).empty());
+    REQUIRE(packaging::carve_icu_package(std::vector<std::uint8_t>(16, 0)).empty());
+    auto no_magic = icu_raw();
+    no_magic[12] = 'X';  // break the CmnD signature
+    REQUIRE(packaging::carve_icu_package(make_pe(no_magic)).empty());
+    auto truncated = make_pe(icu_raw());
+    truncated.resize(0x90);  // cut off the section table
+    REQUIRE(packaging::carve_icu_package(truncated).empty());
+}
+
+TEST_CASE("icu trim is skipped off windows", "[packaging][icu]") {
+    const auto result = packaging::trim_icu_data("dist/libicudt78.dll", make_hooks(Platform::MacOS));
+    REQUIRE(result.ok);
+    REQUIRE(result.output.empty());
+}
+
+TEST_CASE("icu trim fails when the dll is missing", "[packaging][icu]") {
+    test_util::TempDir temp;
+    const auto result = packaging::trim_icu_data(temp.path() / "libicudt78.dll",
+                                                 make_hooks(Platform::Windows));
+    REQUIRE_FALSE(result.ok);
+    REQUIRE(contains(result.output, "not found"));
+}
+
+TEST_CASE("icu trim fails when the tools are absent", "[packaging][icu]") {
+    test_util::TempDir temp;
+    const fs::path dll = make_file(temp.path() / "libicudt78.dll");
+    Hooks hooks = make_hooks(Platform::Windows);
+    hooks.which = [](const std::string&) { return false; };
+    const auto result = packaging::trim_icu_data(dll, hooks);
+    REQUIRE_FALSE(result.ok);
+    REQUIRE(contains(result.output, "on PATH"));
+}

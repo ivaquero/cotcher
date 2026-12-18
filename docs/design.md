@@ -27,9 +27,11 @@ exercised both by the test suite and by the `cotcher_pack` CLI used during CPack
 
 The core resolves resources through `paths::resolve_asset_path`: from source it anchors at
 the repository root (`COTCHER_ASSET_DIR`, baked in at compile time); in a deployed build it
-finds `config/defaults.toml` beside the executable and uses that directory instead
-(`paths::is_deployed`). This is what lets a released app be re-tuned by editing the files
-next to the exe without a rebuild.
+finds `config/defaults.toml` beside the executable — or in `Contents/Resources` inside a
+macOS `.app` — and uses that directory instead (`paths::is_deployed`). The executable path
+comes from `GetModuleFileNameW` (Windows), `_NSGetExecutablePath` (macOS) and
+`readlink("/proc/self/exe")` (Linux). This is what lets a released app be re-tuned by editing
+the files next to the exe without a rebuild.
 
 ```text
 cotcher/

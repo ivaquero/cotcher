@@ -79,8 +79,14 @@ target_link_libraries(cotcher_pack PRIVATE cotcher_core)
 set(COTCHER_AUTHOR_SIGNATURE "Yáng Xīnbīn")
 
 install(TARGETS cotcher BUNDLE DESTINATION . RUNTIME DESTINATION .)
-install(FILES config.toml DESTINATION .)
-install(DIRECTORY config assets DESTINATION .)
+if(APPLE)
+  # Inside the bundle so dragging cotcher.app to Applications carries its config.
+  install(FILES config.toml DESTINATION cotcher.app/Contents/Resources)
+  install(DIRECTORY config assets DESTINATION cotcher.app/Contents/Resources)
+else()
+  install(FILES config.toml DESTINATION .)
+  install(DIRECTORY config assets DESTINATION .)
+endif()
 
 if(WIN32)
   find_program(WINDEPLOYQT_EXECUTABLE NAMES windeployqt6 windeployqt)

@@ -335,15 +335,6 @@ std::string analyze_dist_size(const fs::path& dist) {
     return out;
 }
 
-CommandResult run_command(const std::vector<std::string>& cmd, const std::string& error_prefix,
-                          const Hooks& hooks) {
-    const CommandResult result = hooks.run(cmd);
-    if (result.ok) {
-        return {true, ""};
-    }
-    return {false, error_prefix + "\n" + result.output};
-}
-
 IconResult prepare_windows_icon_ico(const fs::path& ico_path, const Hooks& hooks) {
     if (hooks.platform != Platform::Windows) {
         return {"", ""};

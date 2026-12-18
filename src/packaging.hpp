@@ -52,9 +52,6 @@ std::string clean_build_files(const fs::path& root, const Hooks& hooks = default
 std::string clean_unnecessary_files(const fs::path& dist, const Hooks& hooks = default_hooks());
 std::string analyze_dist_size(const fs::path& dist);
 
-CommandResult run_command(const std::vector<std::string>& cmd, const std::string& error_prefix,
-                         const Hooks& hooks = default_hooks());
-
 struct IconResult {
     std::string path;
     std::string output;

@@ -57,11 +57,6 @@ double read_number(const toml::table* source, const char* key, double fallback, 
     return clamped;
 }
 
-double read_float(const toml::table* source, const char* key, double fallback, double low,
-                  double high) {
-    return read_number(source, key, fallback, low, high);
-}
-
 int read_int(const toml::table* source, const char* key, int fallback, double low, double high) {
     return static_cast<int>(read_number(source, key, static_cast<double>(fallback), low, high));
 }
@@ -239,12 +234,12 @@ AppConfig load_app_config() {
     const int min_height = std::min(height, read_int(wn, "min_height", wd.min_height, 100, 10000));
 
     const auto sim_range = range("similarity_threshold");
-    const double sim = round2(read_float(mt, "similarity_threshold", md.similarity_threshold,
-                                         sim_range.low, sim_range.high));
+    const double sim = round2(read_number(mt, "similarity_threshold", md.similarity_threshold,
+                                          sim_range.low, sim_range.high));
     const auto tm_range = range("time_threshold");
     // Whole seconds: round here so the widget and the matcher agree.
-    const double tm = std::nearbyint(read_float(mt, "time_threshold", md.time_threshold,
-                                                tm_range.low, tm_range.high));
+    const double tm = std::nearbyint(read_number(mt, "time_threshold", md.time_threshold,
+                                                 tm_range.low, tm_range.high));
     const auto ck_range = range("chunk_size");
     const int chunk = read_int(mt, "chunk_size", md.chunk_size, ck_range.low, ck_range.high);
     const auto pct_range = range("candidate_window_width_percent");

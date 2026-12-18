@@ -175,26 +175,6 @@ TEST_CASE("analyze_dist_size matches library names on whole path parts", "[packa
     REQUIRE_FALSE(contains(out, "Found 1 potentially unnecessary files"));
 }
 
-TEST_CASE("run_command success is silent", "[packaging]") {
-    Hooks hooks = make_hooks(Platform::Linux);
-    hooks.run = [](const std::vector<std::string>&) { return packaging::CommandResult{true, "noise"}; };
-    const auto result = packaging::run_command({"true"}, "boom", hooks);
-    REQUIRE(result.ok);
-    REQUIRE(result.output.empty());
-}
-
-TEST_CASE("run_command failure prints the prefix and both streams", "[packaging]") {
-    Hooks hooks = make_hooks(Platform::Linux);
-    hooks.run = [](const std::vector<std::string>&) {
-        return packaging::CommandResult{false, "out\nerr\n"};
-    };
-    const auto result = packaging::run_command({"false"}, "boom", hooks);
-    REQUIRE_FALSE(result.ok);
-    REQUIRE(contains(result.output, "boom"));
-    REQUIRE(contains(result.output, "out"));
-    REQUIRE(contains(result.output, "err"));
-}
-
 TEST_CASE("windows icon is skipped off windows", "[packaging]") {
     test_util::TempDir temp;
     const auto result =

@@ -17,7 +17,6 @@ struct WindowPlan {
     int core_mid_length;
     int core_max_length;
     int opened_min_length;
-    int opened_mid_length;
     int opened_max_length;
     int extra_length;
     int coarse_stride;
@@ -26,16 +25,11 @@ struct WindowPlan {
 };
 
 struct ChunkDebug {
-    int text_b_length;
     int core_min;
-    int core_mid;
     int core_max;
     int opened_min;
-    int opened_mid;
     int opened_max;
-    int coarse_stride;
     int coarse_candidates;
-    int candidate_lengths;
     int evaluated_windows;
 };
 
@@ -47,7 +41,6 @@ struct WindowDebug {
     int opened_max;
     int coarse_candidates;
     int evaluated_windows;
-    std::vector<ChunkDebug> chunk_debugs;
 };
 
 struct MatchResult {
@@ -144,8 +137,8 @@ private:
                                                                int match_start, int match_end) const;
     double score_full_match_candidate(const std::u32string& text_b,
                                       const std::u32string& candidate_text) const;
-    ChunkDebug build_single_debug(int text_b_length, const WindowPlan& plan, int coarse_candidates,
-                                  int evaluated_windows, int candidate_lengths) const;
+    ChunkDebug build_single_debug(const WindowPlan& plan, int coarse_candidates,
+                                  int evaluated_windows) const;
     void store_last_debug(const std::vector<ChunkDebug>& chunk_debugs);
     std::pair<std::u32string, int> finalize_best(const std::u32string& text_b,
                                                  int search_start_pos, WindowSearch& state);

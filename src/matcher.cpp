@@ -65,7 +65,6 @@ WindowPlan TextMatcher::build_window_plan(int text_b_length) const {
     const int text_a_length = static_cast<int>(text_a_.size());
     const int sides = params_.context.extension_sides;
     const int opened_min = std::min(text_a_length, core_min + extra_length * sides);
-    const int opened_mid = std::min(text_a_length, core_mid + extra_length * sides);
     const int opened_max = std::min(text_a_length, core_max + extra_length * sides);
 
     const int coarse_stride = std::max(1, core_mid / params_.coarse.stride_divisor);
@@ -74,7 +73,7 @@ WindowPlan TextMatcher::build_window_plan(int text_b_length) const {
     const int length_step =
         std::max(1, (core_max - core_min) / params_.refine.length_step_divisor);
 
-    return WindowPlan{core_min, core_mid, core_max, opened_min, opened_mid, opened_max,
+    return WindowPlan{core_min, core_mid, core_max, opened_min, opened_max,
                       extra_length, coarse_stride, refine_radius, length_step};
 }
 
@@ -393,13 +392,10 @@ std::tuple<std::u32string, double, int> TextMatcher::merge_chunk_matches(
     return {concat_match, concat_score, concat_end};
 }
 
-ChunkDebug TextMatcher::build_single_debug(int text_b_length, const WindowPlan& plan,
-                                           int coarse_candidates, int evaluated_windows,
-                                           int candidate_lengths) const {
-    return ChunkDebug{text_b_length,      plan.core_min_length,    plan.core_mid_length,
-                      plan.core_max_length, plan.opened_min_length, plan.opened_mid_length,
-                      plan.opened_max_length, plan.coarse_stride,   coarse_candidates,
-                      candidate_lengths,  evaluated_windows};
+ChunkDebug TextMatcher::build_single_debug(const WindowPlan& plan, int coarse_candidates,
+                                           int evaluated_windows) const {
+    return ChunkDebug{plan.core_min_length, plan.core_max_length, plan.opened_min_length,
+                      plan.opened_max_length, coarse_candidates, evaluated_windows};
 }
 
 void TextMatcher::store_last_debug(const std::vector<ChunkDebug>& chunk_debugs) {
@@ -423,7 +419,6 @@ void TextMatcher::store_last_debug(const std::vector<ChunkDebug>& chunk_debugs) 
         debug.coarse_candidates += item.coarse_candidates;
         debug.evaluated_windows += item.evaluated_windows;
     }
-    debug.chunk_debugs = chunk_debugs;
     last_match_debug_ = std::move(debug);
 }
 
@@ -503,7 +498,7 @@ std::pair<MatchResult, std::optional<ChunkDebug>> TextMatcher::find_best_match_s
                 recover_missing_edges(text_b, opened_start, opened_end);
             const int position = rec_end - 1;
             advance_search_position(search_start_pos, core_end, position);
-            const ChunkDebug debug = build_single_debug(text_b_length, plan, 1, 1, 1);
+            const ChunkDebug debug = build_single_debug(plan, 1, 1);
             return {MatchResult{match, score_full_match_candidate(text_b, match), position,
                                 elapsed_seconds(start_time)},
                     debug};
@@ -524,8 +519,7 @@ std::pair<MatchResult, std::optional<ChunkDebug>> TextMatcher::find_best_match_s
 
     const double search_time = elapsed_seconds(start_time);
     const ChunkDebug debug_info =
-        build_single_debug(text_b_length, plan, static_cast<int>(coarse_starts.size()),
-                           state.evaluated_windows, static_cast<int>(candidate_lengths.size()));
+        build_single_debug(plan, static_cast<int>(coarse_starts.size()), state.evaluated_windows);
     if (timed_out || coarse_starts.empty() || state.similarity == 0.0) {
         return {MatchResult::miss(search_time), debug_info};
     }

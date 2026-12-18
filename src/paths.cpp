@@ -4,6 +4,8 @@
 #include <windows.h>
 #elif defined(__APPLE__)
 #include <mach-o/dyld.h>
+#elif defined(__linux__)
+#include <unistd.h>
 #endif
 
 namespace paths {
@@ -17,6 +19,23 @@ std::filesystem::path& exe_override() {
 std::filesystem::path& asset_override() {
     static std::filesystem::path value;
     return value;
+}
+
+// Where a deployed build keeps config/: beside the executable, except inside a
+// macOS .app bundle where it lives in Contents/Resources.
+std::filesystem::path deployed_candidate_dir() {
+    const auto exe = executable_path();
+    if (exe.empty()) {
+        return {};
+    }
+#ifdef __APPLE__
+    const auto macos_dir = exe.parent_path();
+    const auto contents = macos_dir.parent_path();
+    if (macos_dir.filename() == "MacOS" && contents.filename() == "Contents") {
+        return contents / "Resources";
+    }
+#endif
+    return exe.parent_path();
 }
 
 }  // namespace
@@ -37,6 +56,13 @@ std::filesystem::path executable_path() {
     if (_NSGetExecutablePath(buffer, &size) == 0) {
         return std::filesystem::path(buffer);
     }
+#elif defined(__linux__)
+    char buffer[4096];
+    const ssize_t length = ::readlink("/proc/self/exe", buffer, sizeof(buffer) - 1);
+    if (length > 0) {
+        buffer[length] = '\0';
+        return std::filesystem::path(buffer);
+    }
 #endif
     return {};
 }
@@ -46,12 +72,12 @@ void set_executable_path_for_testing(const std::filesystem::path& path) {
 }
 
 bool is_deployed() {
-    const auto exe = executable_path();
-    if (exe.empty()) {
+    const auto dir = deployed_candidate_dir();
+    if (dir.empty()) {
         return false;
     }
     std::error_code ec;
-    return std::filesystem::is_regular_file(exe.parent_path() / "config" / "defaults.toml", ec);
+    return std::filesystem::is_regular_file(dir / "config" / "defaults.toml", ec);
 }
 
 std::filesystem::path asset_base_dir() {
@@ -59,7 +85,7 @@ std::filesystem::path asset_base_dir() {
         return asset_override();
     }
     if (is_deployed()) {
-        return executable_path().parent_path();
+        return deployed_candidate_dir();
     }
     return std::filesystem::path(COTCHER_ASSET_DIR);
 }

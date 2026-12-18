@@ -73,7 +73,7 @@ CPack installs the executable, `config.toml`, the `config/` and `assets/` direct
 ctest --preset windows-ucrt64
 ```
 
-143 Catch2 cases across the core and UI suites, all passing, covering the config layer, the matcher tuning loader, text decoding, the matching algorithm, result decisions, the clipboard suppression state machine, the packaging helpers, and a cross-language contract golden. The core suites need no Qt; see [Tests](docs/development.md#4-tests) for the breakdown and how to run them individually.
+141 Catch2 cases across the core and UI suites, all passing, covering the config layer, the matcher tuning loader, text decoding, the matching algorithm, result decisions, the clipboard suppression state machine, the packaging helpers, and a cross-language contract golden. The core suites need no Qt; see [Tests](docs/development.md#4-tests) for the breakdown and how to run them individually.
 
 ## Documentation
 

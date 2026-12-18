@@ -79,14 +79,15 @@ cmake --build --preset windows-ucrt64 --target package   # Windows
 cmake --build --preset macos-arm64 --target package      # macOS
 ```
 
-CPack 会安装可执行文件、`config.toml`、`config/` 与 `assets/` 目录，调用 `windeployqt`／`macdeployqt` 打包 Qt 运行时，写入作者签名与可选的 Windows 代码签名，然后执行分发目录冗余检查与体积报告。产物位于 `build/<平台>/dist/` 下，分别为 `cotcher-windows.zip`、`cotcher-macos.dmg` 或 `cotcher-linux.tar.gz`。
+CPack 会安装可执行文件、`config.toml`、`config/` 与 `assets/` 目录，调用 `windeployqt`／`macdeployqt` 打包 Qt 运行时，写入作者签名与可选的 Windows 代码签名，然后执行分发目录冗余检查与体积报告。产物位于 `build/<平台>/dist/` 下，分别为 `cotcher-windows.zip`、`cotcher-macos.dmg` 或 `cotcher-linux.tar.gz`。完整步骤见[打包方法](docs/development.zh.md#4-打包方法)。
+
 ## 测试
 
 ```bash
 ctest --preset windows-ucrt64
 ```
 
-核心与界面两套测试共有 140 个 Catch2 用例，全部通过，覆盖配置层、匹配器调参加载、文本解码、匹配算法、结果判定、剪贴板自我复制抑制状态机、打包辅助函数，以及一份跨语言契约基准。核心测试不需要 Qt；用例分解与单独运行方式见[测试](docs/development.zh.md#4-测试)。
+核心与界面两套测试共有 140 个 Catch2 用例，全部通过，覆盖配置层、匹配器调参加载、文本解码、匹配算法、结果判定、剪贴板自我复制抑制状态机、打包辅助函数，以及一份跨语言契约基准。核心测试不需要 Qt；用例分解与单独运行方式见[测试](docs/development.zh.md#5-测试)。
 
 ## 文档
 

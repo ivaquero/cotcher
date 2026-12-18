@@ -1,6 +1,6 @@
 # Cotcher — 开发文档
 
-面向维护者的工程参考：架构、运行时行为、配置，以及测试网络。算法与设计理由见 [design.md](design.md) 或 [design.zh.md](design.zh.md)；安装与使用请参阅 [README](../README.md)。
+面向维护者的工程参考：架构、运行时行为、配置、打包方法，以及测试网络。算法与设计理由见 [design.md](design.md) 或 [design.zh.md](design.zh.md)；安装与使用请参阅 [README](../README.md)。
 
 English version: [development.md](development.md).
 
@@ -18,7 +18,8 @@ English version: [development.md](development.md).
     - [2.4.4 状态栏](#244-状态栏)
 - [3. 配置参考](#3-配置参考)
   - [3.1 匹配器调参文件](#31-匹配器调参文件)
-- [4. 测试](#4-测试)
+- [4. 打包方法](#4-打包方法)
+- [5. 测试](#5-测试)
 
 ## 1. 架构与模块分层
 
@@ -34,7 +35,7 @@ English version: [development.md](development.md).
 - 同一时刻只运行一次匹配：运行途中到达的文本 B **只保留最新的一条**，较早的结果连同其副作用一并丢弃，因此连续编辑不会堆积队列
 - 关闭窗口会等待进行中的匹配，等待上限由该匹配自身的超时阈值决定；关闭顺序为 `shutting_down` → `disconnect` → `pool.clear()` → `waitForDone()`
 
-搜索本身是算法层的数据流，见 [design.md §3](design.md#3-algorithm-pipeline)；运行时在其外层包裹输入获取与结果副作用。
+搜索本身是算法层的数据流，见 [design.zh.md §3](design.zh.md#3-算法流程)；运行时在其外层包裹输入获取与结果副作用。
 
 ### 2.1 输入路径：监听与触发
 
@@ -165,7 +166,47 @@ Window length before expansion: X~Y, after expansion: A~B, chunks: N, coarse can
 
 合并刻意保持严格：只有形状与基线相同的覆盖才会被接受，`bool` 绝不代替 `int` 或 `float`，基线为 `float` 时整数会提升为 `float`，单字符列表值（撇号形式）拒绝空条目或多字符条目。`tests/test_params.cpp` 固定了这些行为，并断言 `config/defaults.toml` 是 `default_params()` 的来源，以及发布时的覆盖文件不引入未知键。
 
-## 4. 测试
+## 4. 打包方法
+
+打包由 CMake 的 `package` 目标驱动：CPack 负责生成归档，并在安装阶段调用 `windeployqt`／`macdeployqt` 部署 Qt 运行时。
+
+Windows（MSYS2 UCRT64 shell）：
+
+```bash
+pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,qt6-base,tomlplusplus,catch}
+cmake --preset windows-ucrt64
+cmake --build --preset windows-ucrt64 --target package
+```
+
+macOS（Homebrew）：
+
+```bash
+brew install cmake ninja qt tomlplusplus catch2
+cmake --preset macos-arm64
+cmake --build --preset macos-arm64 --target package
+```
+
+CMake 构建三个目标：`cotcher_core`（不依赖 Qt 的算法静态库）、`cotcher`（Qt Widgets 可执行文件）和 `cotcher_pack`（承载可测试打包逻辑的小型 CLI）。`package` 目标的安装规则依次：
+
+1. 安装 `cotcher`、`config.toml` 以及 `config/` 和 `assets/` 目录；macOS 上放入 `cotcher.app/Contents/Resources`，其他平台放在可执行文件旁
+2. 运行 `windeployqt`／`macdeployqt` 部署 Qt 运行时；Windows 还需从编译器 bin 目录复制 MinGW 运行时 DLL
+3. 裁剪 ICU 数据 DLL（仅 Windows）
+4. 写入作者签名（macOS plist）；Windows 代码签名默认关闭，需显式启用
+5. 运行 `cotcher_pack clean-dist` 冗余检查与 `cotcher_pack analyze` 体积报告
+
+任一步失败都会以非零状态退出。
+
+产物位于 `build/<platform>/dist/`：
+
+| 平台 | 产物 | 生成器 |
+| --- | --- | --- |
+| Windows | `cotcher-windows.zip` | CPack ZIP |
+| macOS | `cotcher-macos.dmg` | CPack DragNDrop |
+| Linux | `cotcher-linux.tar.gz` | CPack TGZ |
+
+`rapidfuzz-cpp` 由 CMake 通过 `FetchContent` 拉取并固定在 v3.4.0，无需单独安装。
+
+## 5. 测试
 
 每一层都有位于 `tests/` 下的回归测试，使用 Catch2 3：
 

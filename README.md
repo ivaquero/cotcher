@@ -79,20 +79,21 @@ cmake --build --preset windows-ucrt64 --target package   # Windows
 cmake --build --preset macos-arm64 --target package      # macOS
 ```
 
-CPack installs the executable, `config.toml`, the `config/` and `assets/` directories, runs `windeployqt`/`macdeployqt` to bundle the Qt runtime, applies the author signature and optional Windows code signing, then runs the dist redundancy check and size report. The result is `cotcher-windows.zip`, `cotcher-macos.dmg`, or `cotcher-linux.tar.gz` under `build/<platform>/dist/`. 
+CPack installs the executable, `config.toml`, the `config/` and `assets/` directories, runs `windeployqt`/`macdeployqt` to bundle the Qt runtime, applies the author signature and optional Windows code signing, then runs the dist redundancy check and size report. The result is `cotcher-windows.zip`, `cotcher-macos.dmg`, or `cotcher-linux.tar.gz` under `build/<platform>/dist/`. See [Packaging](docs/development.md#4-packaging) for the full procedure.
+
 ## Tests
 
 ```bash
 ctest --preset windows-ucrt64
 ```
 
-140 Catch2 cases across the core and UI suites, all passing, covering the config layer, the matcher tuning loader, text decoding, the matching algorithm, result decisions, the clipboard suppression state machine, the packaging helpers, and a cross-language contract golden. The core suites need no Qt; see [Tests](docs/development.md#4-tests) for the breakdown and how to run them individually.
+140 Catch2 cases across the core and UI suites, all passing, covering the config layer, the matcher tuning loader, text decoding, the matching algorithm, result decisions, the clipboard suppression state machine, the packaging helpers, and a cross-language contract golden. The core suites need no Qt; see [Tests](docs/development.md#5-tests) for the breakdown and how to run them individually.
 
 ## Documentation
 
 - [README.md](README.md) — what Cotcher does, how to run it, and how to use it (this file)
-- [docs/design.md](docs/design.md) — module layering, execution model, matching algorithm, clipboard state machine, auto paste, and UI internals
-- [docs/development.md](docs/development.md) — configuration reference and the test net
+- [docs/design.md](docs/design.md) — problem definition, design philosophy, algorithm pipeline, sorting/search/matching algorithms, and known boundaries
+- [docs/development.md](docs/development.md) — configuration reference, packaging, and the test net
 - [docs/development.zh.md](docs/development.zh.md) — 中文版开发文档
 
 ## License

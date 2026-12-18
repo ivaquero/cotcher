@@ -1,6 +1,6 @@
 # Cotcher — Development
 
-Engineering reference for maintainers: architecture, runtime behavior, configuration, and the test net. For the algorithm and its design
+Engineering reference for maintainers: architecture, runtime behavior, configuration, packaging, and the test net. For the algorithm and its design
 rationale, see [design.md](design.md); 中文算法说明见 [design.zh.md](design.zh.md). For
 installation and usage, start with the [README](../README.md).
 
@@ -20,7 +20,8 @@ installation and usage, start with the [README](../README.md).
     - [2.4.4 Status bar](#244-status-bar)
 - [3. Configuration reference](#3-configuration-reference)
   - [3.1 Matcher tuning files](#31-matcher-tuning-files)
-- [4. Tests](#4-tests)
+- [4. Packaging](#4-packaging)
+- [5. Tests](#5-tests)
 
 ## 1. Architecture and module map
 
@@ -247,7 +248,54 @@ apostrophe forms) reject empty or multi-character entries. `tests/test_params.cp
 these behaviours in, asserts `config/defaults.toml` is the source of `default_params()`, and
 asserts the shipped override introduces no unknown keys.
 
-## 4. Tests
+## 4. Packaging
+
+Packaging is driven by CMake's `package` target: CPack creates the archive and, during
+install, calls `windeployqt` / `macdeployqt` to bundle the Qt runtime.
+
+Windows (MSYS2 UCRT64 shell):
+
+```bash
+pacman -S mingw-w64-ucrt-x86_64-{gcc,cmake,ninja,qt6-base,tomlplusplus,catch}
+cmake --preset windows-ucrt64
+cmake --build --preset windows-ucrt64 --target package
+```
+
+macOS (Homebrew):
+
+```bash
+brew install cmake ninja qt tomlplusplus catch2
+cmake --preset macos-arm64
+cmake --build --preset macos-arm64 --target package
+```
+
+CMake builds three targets: `cotcher_core` (the Qt-free algorithm static library), `cotcher`
+(the Qt Widgets executable), and `cotcher_pack` (a small CLI carrying the testable packaging
+logic). The `package` target's install rules run in order:
+
+1. Install `cotcher`, `config.toml`, and the `config/` and `assets/` directories — inside
+   `cotcher.app/Contents/Resources` on macOS, beside the executable elsewhere
+2. Run `windeployqt` / `macdeployqt` to deploy the Qt runtime; on Windows the MinGW runtime
+   DLLs are additionally copied from the compiler's bin directory
+3. Trim the ICU data DLL (Windows only)
+4. Apply the author signature (macOS plist); Windows code signing is off by default and must
+   be explicitly enabled
+5. Run `cotcher_pack clean-dist` (redundancy check) and `cotcher_pack analyze` (size report)
+
+Any failing step exits non-zero.
+
+Artifacts land under `build/<platform>/dist/`:
+
+| Platform | Artifact                 | Generator       |
+| -------- | ------------------------ | --------------- |
+| Windows  | `cotcher-windows.zip`    | CPack ZIP       |
+| macOS    | `cotcher-macos.dmg`      | CPack DragNDrop |
+| Linux    | `cotcher-linux.tar.gz`   | CPack TGZ       |
+
+`rapidfuzz-cpp` is fetched and pinned by CMake via `FetchContent` (v3.4.0); no separate
+install is needed.
+
+## 5. Tests
 
 Every layer has regression tests under `tests/`, using Catch2 3:
 
